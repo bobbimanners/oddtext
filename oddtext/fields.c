@@ -1,6 +1,7 @@
 /* A conservative subset of ODF point bookmarks, document fields and
  * document-wide named sequences. Never evaluate arbitrary formulas. */
 #include "fields.h"
+#include "numbering.h"
 #include <time.h>
 #define T(x) NS_TXT "|" x
 #define S(x) NS_STY "|" x
@@ -20,6 +21,8 @@ int fields_kind(XmlTree *tree, size_t node)
     name+=sizeof(NS_TXT "|")-1;
     if(!strcmp(name,"bookmark") || !strcmp(name,"reference-mark"))
         return ATOM_BOOKMARK;
+    if(!strcmp(name,"sequence-ref") || !strcmp(name,"bookmark-ref") || !strcmp(name,"reference-ref"))
+        return ATOM_FIELD;
     if(!strcmp(name,"sequence"))
         return ATOM_SEQUENCE;
     for(i=0;tags[i];i++)
@@ -73,6 +76,8 @@ static int exact_sequence(XmlTree *tree, size_t node, const char *name)
     return ok;
 }
 
+static int main_text(XmlTree *tree,size_t i);
+
 static size_t counter_find(SequenceCounter *c,size_t n,const char *name)
 {
     size_t i;
@@ -100,7 +105,13 @@ int fields_counters(XmlTree *tree, SequenceCounter c[FIELD_LIMIT], size_t *count
             j=(*count)++;
             strcpy(c[j].name,name);
             c[j].scope=(scope && (*end || n<0 || n>10))?-1:(int)n;
-            c[j].protected_counter=c[j].scope!=0 || !fields_name_valid(name);
+            {
+                const char *sep=xml_attr(&tree->n[i],T("separation-character"));
+                if(!sep) sep=".";
+                c[j].protected_counter=c[j].scope<0 || !fields_name_valid(name) ||
+                    strlen(sep)!=1 || (unsigned char)*sep<32 || (unsigned char)*sep>126;
+                if(strlen(sep)<sizeof c[j].separator) strcpy(c[j].separator,sep);
+            }
         }
     /* A non-increment formula makes the whole sequence unsafe to refresh. */
     for(i=0;i<tree->count;i++)
@@ -108,14 +119,14 @@ int fields_counters(XmlTree *tree, SequenceCounter c[FIELD_LIMIT], size_t *count
             const char *name=xml_attr(&tree->n[i],T("name"));
             if(name && (j=counter_find(c,*count,name))!=NO_NODE) {
                 c[j].count++;
-                if(!exact_sequence(tree,i,name))
+                if(!exact_sequence(tree,i,name) || !main_text(tree,i))
                     c[j].protected_counter=1;
             }
         }
     return 1;
 }
 
-int fields_declare(const Buf *raw,const char *name,Buf *out)
+int fields_declare_scoped(const Buf *raw,const char *name,int scope,const char *separator,Buf *out)
 {
     XmlTree tree={0};
     Buf decl={0},wrapper={0};
@@ -137,7 +148,8 @@ int fields_declare(const Buf *raw,const char *name,Buf *out)
             if(container!=NO_NODE) goto done;
             container=i;
         }
-    fmt(&decl,"<text:sequence-decl xmlns:text=\"" NS_TXT "\" text:name=\"%s\" text:display-outline-level=\"0\"/>",name);
+    fmt(&decl,"<text:sequence-decl xmlns:text=\"" NS_TXT "\" text:name=\"%s\" text:display-outline-level=\"%d\" text:separation-character=\"",name,scope);
+    escxml(&decl,separator);str(&decl,"\"/>");
     if(container==NO_NODE) {
         str(&wrapper,"<text:sequence-decls xmlns:text=\"" NS_TXT "\">");
         add(&wrapper,decl.s,decl.n);
@@ -164,6 +176,43 @@ int fields_declare(const Buf *raw,const char *name,Buf *out)
 done:
     free(decl.s);free(wrapper.s);tree_free(&tree);
     if(!ok) err("Cannot declare counter; invalid name, duplicate or protected declarations");
+    return ok;
+}
+
+int fields_declare(const Buf *raw,const char *name,Buf *out)
+{
+    return fields_declare_scoped(raw,name,0,".",out);
+}
+
+int fields_scope(const Buf *raw,const char *name,int scope,const char *separator,Buf *out)
+{
+    XmlTree tree={0};
+    SequenceCounter counters[FIELD_LIMIT];
+    Buf next={0};
+    char level[16];
+    size_t n,i,j;
+    int ok=0;
+    if(!tree_parse(&tree,0,"content.xml",raw->s,raw->n) || tree.limited ||
+        !fields_counters(&tree,counters,&n)) goto done;
+    j=counter_find(counters,n,name);
+    if(j==NO_NODE || counters[j].protected_counter) goto done;
+    for(i=0;i<tree.count;i++)
+        if(tree_is(&tree,i,T("sequence-decl")) && tree_is(&tree,tree.n[i].parent,T("sequence-decls")) &&
+            tree_is(&tree,tree.n[tree.n[i].parent].parent,O("text")) && xml_attr(&tree.n[i],T("name")) &&
+            !strcmp(xml_attr(&tree.n[i],T("name")),name)) break;
+    if(i==tree.count) goto done;
+    snprintf(level,sizeof level,"%d",scope);
+    if(!tree_patch_attribute(&tree,i,T("display-outline-level"),level,&next)) goto done;
+    tree_free(&tree);
+    if(!tree_parse(&tree,0,"content.xml",next.s,next.n) || tree.limited) goto done;
+    for(i=0;i<tree.count;i++)
+        if(tree_is(&tree,i,T("sequence-decl")) && tree_is(&tree,tree.n[i].parent,T("sequence-decls")) &&
+            tree_is(&tree,tree.n[tree.n[i].parent].parent,O("text")) && xml_attr(&tree.n[i],T("name")) &&
+            !strcmp(xml_attr(&tree.n[i],T("name")),name)) break;
+    if(i<tree.count) ok=tree_patch_attribute(&tree,i,T("separation-character"),separator,out);
+done:
+    tree_free(&tree);free(next.s);
+    if(!ok) err("Cannot change counter scope safely");
     return ok;
 }
 
@@ -219,28 +268,115 @@ int fields_value(Doc *doc,const char *tag,Buf *out)
     return 1;
 }
 
-/* Recalculate the simple native field caches in one lexical pass. Imported
- * formats, fixed values, and nontrivial sequences remain untouched. */
+/* Do not count headings/fields in indexes, notes or drawing text. */
+static int main_text(XmlTree *tree,size_t i)
+{
+    while(i!=NO_NODE) {
+        if(tree_is(tree,i,T("index-body")) || tree_is(tree,i,T("note")) ||
+            tree_is(tree,i,NS_DRAW "|frame")) return 0;
+        if(tree_is(tree,i,O("text"))) return 1;
+        i=tree->n[i].parent;
+    }
+    return 0;
+}
+
+static int heading_level(XmlTree *tree,size_t i)
+{
+    const char *s=xml_attr(&tree->n[i],T("outline-level"));
+    char *end;
+    long n=s?strtol(s,&end,10):1;
+    if(s && *end) return 0;
+    return n>=1 && n<=10?(int)n:0;
+}
+
+static int ref_value(XmlTree *tree,size_t i,Buf *values,Buf *out)
+{
+    XmlNode *node=&tree->n[i];
+    const char *ref=xml_attr(node,T("ref-name")), *format=xml_attr(node,T("reference-format"));
+    size_t j,found=NO_NODE;
+    int seq=tree_is(tree,i,T("sequence-ref")), bookmark=tree_is(tree,i,T("bookmark-ref"));
+    if(!ref || !format) return 0;
+    if(seq && strcmp(format,"value")) return 0;
+    if(!seq && strcmp(format,"chapter")) return 0;
+    for(j=0;j<tree->count;j++) {
+        const char *name;
+        if(seq ? !tree_is(tree,j,T("sequence")) :
+            bookmark ? (!tree_is(tree,j,T("bookmark")) && !tree_is(tree,j,T("bookmark-start"))) :
+            (!tree_is(tree,j,T("reference-mark")) && !tree_is(tree,j,T("reference-mark-start")))) continue;
+        name=xml_attr(&tree->n[j],seq?T("ref-name"):T("name"));
+        if(name && !strcmp(name,ref)) {
+            if(found!=NO_NODE) return 0;
+            found=j;
+        }
+    }
+    /* Preserve unknown formats; supported dangling references remain visible. */
+    if(found==NO_NODE) {str(out,"[Missing reference]");return 1;}
+    if(values[found].n) add(out,values[found].s,values[found].n);
+    else if(seq) return fields_cached(tree,found,out);
+    else return 0;
+    return 1;
+}
+
 int fields_refresh(Doc *doc,const Buf *raw,Buf *out,int sequences_only)
 {
     XmlTree tree={0};
     SequenceCounter c[FIELD_LIMIT];
-    unsigned counts[FIELD_LIMIT]={0};
+    OutlineRule rules[10];
+    unsigned counts[FIELD_LIMIT]={0}, chapters[10]={0};
     size_t i,j,n,last=0;
-    int ok=0;
+    int ok=0,k,level,valid=outline_rules(doc,rules),chapter=-1;
+    Buf *values=NULL;
     if(!tree_parse(&tree,0,"content.xml",raw->s,raw->n) || tree.limited ||
-        !fields_counters(&tree,c,&n))
-        goto done;
+        !fields_counters(&tree,c,&n)) goto done;
+    values=calloc(tree.count,sizeof *values);
+    if(!values) goto done;
+    for(i=0;i<tree.count;i++) {
+        XmlNode *node=&tree.n[i];
+        int kind=fields_kind(&tree,i);
+        if(!kind && !tree_is(&tree,i,T("h")) && !tree_is(&tree,i,T("bookmark-start")) &&
+            !tree_is(&tree,i,T("reference-mark-start"))) continue;
+        if(!main_text(&tree,i)) continue;
+        if(tree_is(&tree,i,T("h")) && (level=heading_level(&tree,i))!=0) {
+            const char *header=xml_attr(node,T("is-list-header"));
+            const char *restart=xml_attr(node,T("restart-numbering"));
+            const char *start=xml_attr(node,T("start-value"));
+            if(header && !strcmp(header,"true")) continue;
+            chapter=level-1;
+            if(valid) {
+                if(!chapters[chapter] || (restart && !strcmp(restart,"true"))) {
+                    long v=start?strtol(start,NULL,10):rules[chapter].start;
+                    chapters[chapter]=v>0 && v<=999999?(unsigned)v:1;
+                } else chapters[chapter]++;
+                for(k=level;k<10;k++) chapters[k]=0;
+            }
+            for(j=0;j<n;j++) if(c[j].scope>=level) counts[j]=0;
+        } else if(kind==ATOM_SEQUENCE) {
+            const char *name=xml_attr(node,T("name"));
+            if(name && (j=counter_find(c,n,name))!=NO_NODE && !c[j].protected_counter) {
+                k=c[j].scope-1;
+                if(k>=0) {
+                    if(!valid || rules[k].protected_level || !rules[k].format) continue;
+                    if(chapters[k]) {
+                        outline_number(rules,k,chapters,&values[i]);
+                        if(values[i].n) str(&values[i],c[j].separator);
+                    }
+                }
+                fmt(&values[i],"%u",++counts[j]);
+            }
+        } else if(valid && chapter>=0 && (kind==ATOM_BOOKMARK ||
+            tree_is(&tree,i,T("bookmark-start")) || tree_is(&tree,i,T("reference-mark-start")))) {
+            outline_number(rules,chapter,chapters,&values[i]);
+        }
+    }
     for(i=0;i<tree.count;i++) {
         XmlNode *node=&tree.n[i];
         int kind=fields_kind(&tree,i), update=0;
         Buf value={0},old={0};
-        if(kind==ATOM_SEQUENCE) {
-            const char *name=xml_attr(node,T("name"));
-            if(name && (j=counter_find(c,n,name))!=NO_NODE && !c[j].protected_counter) {
-                fmt(&value,"%u",++counts[j]);
-                update=1;
-            }
+        if(kind==ATOM_SEQUENCE && values[i].n) {
+            add(&value,values[i].s,values[i].n);update=1;
+        } else if(tree_is(&tree,i,T("sequence-ref")) || tree_is(&tree,i,T("bookmark-ref")) ||
+            tree_is(&tree,i,T("reference-ref"))) {
+            if(main_text(&tree,i)) update=ref_value(&tree,i,values,&value);
         } else if(!sequences_only && kind==ATOM_FIELD) {
             const char *tag=strrchr(node->name,'|');
             const char *display=xml_attr(node,T("display"));
@@ -249,7 +385,7 @@ int fields_refresh(Doc *doc,const Buf *raw,Buf *out,int sequences_only)
                 update=fields_value(doc,tag+1,&value);
         }
         if(update && fields_cached(&tree,i,&old) && node->close_start>=node->open_end &&
-            (old.n!=value.n || (old.n && memcmp(old.s,value.s,old.n)))) {
+            node->open_end>=last && (old.n!=value.n || (old.n && memcmp(old.s,value.s,old.n)))) {
             add(out,raw->s+last,node->open_end-last);
             if(value.n) escxml(out,value.s);
             last=node->close_start;
@@ -259,6 +395,7 @@ int fields_refresh(Doc *doc,const Buf *raw,Buf *out,int sequences_only)
     add(out,raw->s+last,raw->n-last);
     ok=1;
 done:
+    if(values) {for(i=0;i<tree.count;i++) free(values[i].s);free(values);}
     tree_free(&tree);
     if(!ok) err("Cannot safely refresh fields or counter declarations");
     return ok;

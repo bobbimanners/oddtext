@@ -1136,6 +1136,7 @@ static void paint_line(Editor *editor, Buf *buffer, Line *line)
                             if(node!=NO_NODE) {
                                 XmlNode *n=&editor->d->tree->n[node];
                                 const char *name=xml_attr(n,NS_TXT "|name");
+                                if(!name) name=xml_attr(n,NS_TXT "|ref-name");
                                 fmt(&code,"%s%s%s | ",strrchr(n->name,'|')+1,name?": ":"",name?name:"");
                                 if(editor->d->paths[atom].atom==ATOM_SEQUENCE) {
                                     const char *formula=xml_attr(n,NS_TXT "|formula");
@@ -1743,7 +1744,7 @@ static int commit_structure(Editor *editor, Buf *xml, int part, size_t target)
         message(editor, "Document too large for a reversible structural edit");
         return 0;
     }
-    if (part==0 && xml->s && strstr(xml->s,"ooow:") && strstr(xml->s,"sequence")) {
+    if (part==0 && xml->s && (strstr(xml->s,"sequence") || strstr(xml->s,"bookmark-ref") || strstr(xml->s,"reference-ref"))) {
         Buf refreshed={0};
         if(fields_refresh(editor->d,xml,&refreshed,1) &&
             (xml->n!=refreshed.n || memcmp(xml->s,refreshed.s,xml->n))) {
@@ -7449,11 +7450,15 @@ static void counter_command(Editor *editor,int insert)
     choices[0]="New named counter...";
     for(i=0;i<count;i++) {
         snprintf(rows[i],sizeof rows[i],"%-24.24s  %4u fields   %s",c[i].name,c[i].count,
-            c[i].protected_counter?"Protected/imported scope":"Document scope");
+            c[i].protected_counter?"Protected/imported scope":c[i].scope?"Chapter scope":"Document scope");
+        if(c[i].scope>0 && !c[i].protected_counter) {
+            size_t used=strlen(rows[i]);
+            snprintf(rows[i]+used,sizeof rows[i]-used," L%d sep %s",c[i].scope,c[i].separator);
+        }
         choices[i+1]=rows[i];
     }
     choice=value_pick(editor,insert?" Insert counter field ":" Named sequence counters ",NULL,
-        choices,count+1,NULL,"Name / occurrences / scope; document-wide simple increments");
+        choices,count+1,NULL,"Name / occurrences / reset level / separator");
     if(!choice) goto done;
     if(!strcmp(choice,choices[0])) {
         name=prompt(editor,"Counter name (letters, digits, underscore): ","");
@@ -7467,7 +7472,28 @@ static void counter_command(Editor *editor,int insert)
         if(i==count) goto done;
         if(c[i].protected_counter) {message(editor,"Imported counter scope/formula is protected");goto done;}
         name=xs(c[i].name);
-        if(!insert) {message(editor,"Counter %s: %u sequence fields, document scope",name,c[i].count);goto done;}
+        if(!insert) {
+            FormField f[2];
+            char scope[16],*end;
+            long level;
+            snprintf(scope,sizeof scope,"%d",c[i].scope);
+            form_init(f,"Reset level",scope,"0 = whole document; 1-10 = reset at this or a higher heading.");
+            form_init(f+1,"Separator",c[i].separator,"One printable ASCII character between chapter and counter.");
+            if(form_run(editor," Counter numbering properties ",f,2,NULL,NULL,NULL,NULL)) {
+                level=strtol(f[0].value.s,&end,10);
+                if(!f[0].value.n || *end || level<0 || level>10 || f[1].value.n!=1 ||
+                    (unsigned char)f[1].value.s[0]<32 || (unsigned char)f[1].value.s[0]>126)
+                    message(editor,"Invalid reset level or separator");
+                else {
+                    doc_xml(editor->d,&xml);
+                    if(fields_scope(&xml,name,(int)level,f[1].value.s,&next) &&
+                        commit_structure(editor,&next,0,editor->pos.b))
+                        message(editor,"Counter numbering updated");
+                }
+            }
+            form_free(f,2);
+            goto done;
+        }
     }
     if(!insert) {
         doc_xml(editor->d,&xml);
@@ -7490,6 +7516,125 @@ static void counter_command(Editor *editor,int insert)
         message(editor,"Counter field inserted");
 done:
     free(name);free(choice);free(raw.s);free(xml.s);free(next.s);tree_free(&tree);
+}
+
+/* Numbered captions are ordinary, independently styleable paragraphs.
+ * The sequence field is a native ODF atom, not part of the caption text. */
+static void numbered_caption(Editor *editor)
+{
+    static const char *const types[]={"Figure","Table","Equation","Custom..."};
+    char *choice=value_pick(editor," Numbered caption ",NULL,types,4,NULL,
+        "Insert at the cursor in a caption paragraph; counters are shared by category.");
+    char *name=NULL,*caption=NULL,id[64];
+    const char *declare=NULL;
+    XmlTree tree={0};
+    SequenceCounter c[FIELD_LIMIT];
+    size_t n,i;
+    Buf raw={0};
+    if(!choice) return;
+    name=!strcmp(choice,"Custom...")?prompt(editor,"Counter name: ",""):xs(choice);
+    if(!name || !fields_name_valid(name)) goto done;
+    if(!current_tree(editor,&tree) || !fields_counters(&tree,c,&n)) goto done;
+    for(i=0;i<n && strcmp(c[i].name,name);i++) ;
+    if(i==n) declare=name;
+    else if(c[i].protected_counter) {message(editor,"Counter is protected");goto done;}
+    caption=prompt(editor,"Caption text: ","");
+    if(!caption) goto done;
+    do {snprintf(id,sizeof id,"Oddtext_Sequence_%u",++editor->d->serial);}
+    while(strstr(tree.raw[0],id));
+    escxml(&raw,name);str(&raw,"<text:s xmlns:text=\"" NS_TXT "\"/>");
+    fmt(&raw,"<text:sequence xmlns:text=\"" NS_TXT "\" xmlns:style=\"" NS_STY
+        "\" xmlns:ooow=\"http://openoffice.org/2004/writer\" text:name=\"%s\" text:ref-name=\"%s\" "
+        "style:num-format=\"1\" text:formula=\"ooow:%s+1\">1</text:sequence>",name,id,name);
+    if(*caption) {
+        str(&raw,":<text:s xmlns:text=\"" NS_TXT "\"/>");
+        escxml(&raw,caption);
+    }
+    {
+        size_t pic=NO_NODE,cap=NO_NODE,node=NO_NODE,at;
+        Buf paragraph={0},xml={0},declared={0};
+        if(!strcmp(name,"Figure") &&
+            picture_caption_find(editor->d,&tree,editor->pos.b,&pic,&cap)) {
+            if(cap!=NO_NODE) {
+                message(editor,"Existing figure caption; insert numbering directly in its paragraph");
+                if(tree.n[cap].block!=editor->pos.b) goto caption_done;
+            } else node=pic;
+        } else if(!strcmp(name,"Table"))
+            node=tree_ancestor(&tree,tree_block_node(&tree,editor->pos.b),NS_TABLE "|table");
+        if(node!=NO_NODE && tree_is(&tree,tree.n[node].parent,NS_OFF "|text")) {
+            str(&paragraph,"<text:p xmlns:text=\"" NS_TXT "\">");
+            add(&paragraph,raw.s,raw.n);str(&paragraph,"</text:p>");
+            at=tree.n[node].end;
+            if(tree_replace(&tree,0,at,at,paragraph.s,paragraph.n,&xml)) {
+                int ready=1;
+                if(declare) {
+                    ready=fields_declare(&xml,declare,&declared);
+                    if(ready) {free(xml.s);xml=declared;memset(&declared,0,sizeof declared);}
+                }
+                if(ready && commit_structure(editor,&xml,0,editor->pos.b))
+                    message(editor,"Numbered caption inserted");
+                else if(!ready) message(editor,"%s",error_msg);
+            }
+        } else if(author_atom(editor,&raw,ATOM_SEQUENCE,declare))
+            message(editor,"Numbered caption inserted");
+caption_done:
+        free(paragraph.s);free(xml.s);free(declared.s);
+    }
+done:
+    free(choice);free(name);free(caption);free(raw.s);tree_free(&tree);
+}
+
+static void cross_reference(Editor *editor)
+{
+    XmlTree tree={0};
+    size_t nodes[256],count=0,i;
+    const char *choices[256];
+    Buf rows[256],raw={0},value={0};
+    char *choice=NULL;
+    memset(rows,0,sizeof rows);
+    if(!current_tree(editor,&tree)) return;
+    for(i=0;i<tree.count && count<256;i++) {
+        const char *name,*category;
+        int seq=tree_is(&tree,i,NS_TXT "|sequence");
+        if(!seq && !tree_is(&tree,i,NS_TXT "|bookmark") &&
+            !tree_is(&tree,i,NS_TXT "|bookmark-start") &&
+            !tree_is(&tree,i,NS_TXT "|reference-mark") &&
+            !tree_is(&tree,i,NS_TXT "|reference-mark-start")) continue;
+        name=xml_attr(&tree.n[i],seq?NS_TXT "|ref-name":NS_TXT "|name");
+        if(!name || !*name) continue;
+        category=seq?xml_attr(&tree.n[i],NS_TXT "|name"):"Heading anchor";
+        fmt(&rows[count],"%s: ",category?category:"Sequence");
+        if(seq) {
+            Buf cached={0};
+            fields_cached(&tree,i,&cached);
+            if(cached.n) add(&rows[count],cached.s,cached.n);
+            free(cached.s);str(&rows[count]," ");
+        }
+        fmt(&rows[count],"[%s]",name);
+        choices[count]=rows[count].s;nodes[count++]=i;
+    }
+    if(!count) {message(editor,"No numbered captions or named anchors");goto done;}
+    choice=value_pick(editor," Insert cross-reference ",NULL,choices,count,NULL,
+        "Caption number or chapter number at a bookmark/named anchor.");
+    if(!choice) goto done;
+    for(i=0;i<count && strcmp(choice,choices[i]);i++) ;
+    if(i<count) {
+        size_t node=nodes[i];
+        int seq=tree_is(&tree,node,NS_TXT "|sequence");
+        const char *name=xml_attr(&tree.n[node],seq?NS_TXT "|ref-name":NS_TXT "|name");
+        const char *tag=seq?"sequence-ref":
+            (tree_is(&tree,node,NS_TXT "|bookmark") || tree_is(&tree,node,NS_TXT "|bookmark-start"))?
+            "bookmark-ref":"reference-ref";
+        if(seq) fields_cached(&tree,node,&value);
+        fmt(&raw,"<text:%s xmlns:text=\"" NS_TXT "\" text:reference-format=\"%s\" text:ref-name=\"",tag,seq?"value":"chapter");
+        escxml(&raw,name);str(&raw,"\">");
+        escxml(&raw,value.n?value.s:"?");
+        fmt(&raw,"</text:%s>",tag);
+        if(author_atom(editor,&raw,ATOM_FIELD,NULL)) message(editor,"Cross-reference inserted");
+    }
+done:
+    for(i=0;i<count;i++) free(rows[i].s);
+    free(choice);free(raw.s);free(value.s);tree_free(&tree);
 }
 
 static void update_fields(Editor *editor)
@@ -8536,6 +8681,8 @@ static int available(Editor *editor, int a)
         return !block->ro && block->style_safe && block->table == NO_NODE && block->list == NO_NODE;
     case A_DOCUMENT_NUMBERING:
     case A_COUNTER_MANAGER:
+    case A_NUMBERED_CAPTION:
+    case A_CROSS_REFERENCE:
     case A_INSERT_COUNTER:
     case A_INSERT_FIELD:
     case A_INSERT_BOOKMARK:
@@ -9494,6 +9641,7 @@ static void help(Editor *e)
         "Format > Font family (F) and Font size (Z) pick common values or allow a custom entry. They affect marked text or subsequent typing, like Bold, Italic, Underline and Strikethrough. Superscript (R) and Subscript (T) set text position; status flags show it on a terminal.",
         "The terminal cannot display actual fonts or sizes; use Reveal Codes or Print preview to inspect them. A font need not be installed to name it in ODT.",
         "Format > Document numbering (O): legal-numbering preset or edit each heading level independently. Format > Named counters (Q) manages separate document-wide sequence definitions; Insert > Counter field (V) inserts a native increment.",
+        "Insert > Numbered caption (N) adds a native sequence caption; Cross-reference (X) refers to its number or the chapter of a named anchor. Named counters lets you configure chapter reset level and separator.",
         "Insert > Bookmark (K) creates a point anchor; invoke on its marker to remove an unreferenced bookmark. View > Bookmarks (B) jumps to anchors. Insert > Document field (D) inserts metadata, filename, date/time or word count; Edit > Update fields (W) refreshes simple field caches.",
         "Insert > Special character (R) lists common symbols. C accepts a hexadecimal Unicode code point, e.g. U+03C0 for pi. PostScript supports common Greek and mathematical symbols.",
         "Insert > Page header or Page footer: Tab to Page number and choose Current page for a live decimal number, with optional text before and after.",
@@ -10630,6 +10778,12 @@ static int execute(Editor *editor, int a)
         break;
     case A_INSERT_COUNTER:
         counter_command(editor,1);
+        break;
+    case A_NUMBERED_CAPTION:
+        numbered_caption(editor);
+        break;
+    case A_CROSS_REFERENCE:
+        cross_reference(editor);
         break;
     case A_UPDATE_FIELDS:
         update_fields(editor);

@@ -6,10 +6,13 @@ typedef struct {
     char name[64];
     unsigned count;
     int scope, protected_counter;
+    char separator[16];
 } SequenceCounter;
 int fields_kind(XmlTree *tree, size_t node);
 int fields_name_valid(const char *name);
 int fields_counters(XmlTree *tree, SequenceCounter counters[FIELD_LIMIT], size_t *count);
+int fields_declare_scoped(const Buf *raw, const char *name, int scope, const char *separator, Buf *out);
+int fields_scope(const Buf *raw, const char *name, int scope, const char *separator, Buf *out);
 int fields_declare(const Buf *raw, const char *name, Buf *out);
 int fields_refresh(Doc *doc, const Buf *raw, Buf *out, int sequences_only);
 int fields_cached(XmlTree *tree, size_t node, Buf *out);

@@ -150,6 +150,8 @@ enum {
     A_COUNTER_MANAGER,
     A_INSERT_COUNTER,
     A_UPDATE_FIELDS,
+    A_NUMBERED_CAPTION,
+    A_CROSS_REFERENCE,
     A_COUNT
 };
 #include "appearance.h"

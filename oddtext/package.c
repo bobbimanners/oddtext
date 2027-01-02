@@ -769,6 +769,13 @@ static int doc_write(Doc *doc, const char *file, int recovery)
     if ((doc->existing || doc->text_existing) && !unchanged(doc))
         goto done;
     doc_xml(doc, &xml);
+    if(!doc->tracked && xml.s && (strstr(xml.s,"sequence-ref") || strstr(xml.s,"bookmark-ref") ||
+        strstr(xml.s,"reference-ref") || strstr(xml.s,"separation-character"))) {
+        Buf refreshed={0};
+        if(fields_refresh(doc,&xml,&refreshed,1)) {
+            free(xml.s);xml=refreshed;
+        } else free(refreshed.s);
+    }
     struct_list_positions(&xml);
     if (xml.n > MAX_XML) {
         err("Document XML exceeds size limit");

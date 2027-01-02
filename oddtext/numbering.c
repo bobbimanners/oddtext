@@ -164,6 +164,15 @@ static void label(const OutlineRule rules[10], int level, const unsigned counts[
     str(out, r->suffix);
 }
 
+/* Chapter prefixes omit the heading's decorative prefix and suffix. */
+void outline_number(const OutlineRule rules[10], int level, const unsigned counts[10], Buf *out)
+{
+    OutlineRule copy[10];
+    memcpy(copy,rules,sizeof copy);
+    copy[level].prefix[0]=copy[level].suffix[0]=0;
+    label(copy,level,counts,out);
+}
+
 void outline_example(const OutlineRule rules[10], int level, Buf *out)
 {
     unsigned counts[10];

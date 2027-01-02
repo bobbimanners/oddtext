@@ -10,5 +10,6 @@ typedef struct {
 int outline_rules(Doc *doc, OutlineRule rules[OUTLINE_LEVELS]);
 int outline_write(Doc *doc, const OutlineRule rules[OUTLINE_LEVELS], int level, Buf *out);
 void outline_refresh(Doc *doc);
+void outline_number(const OutlineRule rules[OUTLINE_LEVELS], int level, const unsigned counts[OUTLINE_LEVELS], Buf *out);
 void outline_example(const OutlineRule rules[OUTLINE_LEVELS], int level, Buf *out);
 #endif

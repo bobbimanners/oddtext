@@ -1337,3 +1337,7 @@ HACKING.md is a source-reading guide, including ownership and revision conventio
 - examples/imported-table.odt: synthetic Writer-style table/list document
 
 On Linux virtual consoles, Shift-arrow may be indistinguishable from an ordinary arrow. Use Alt-K, Ctrl-Space or F4 to mark, then ordinary cursor movement; no console keymap changes are made.
+
+- Phase 2: native numbered caption fields, chapter-relative sequence
+  declarations, and number cross-references to sequences or named anchors.
+  Existing unnumbered image captions remain supported.

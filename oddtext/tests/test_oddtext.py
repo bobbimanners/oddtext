@@ -3824,6 +3824,69 @@ class Oddtext(unittest.TestCase):
         self.assertEqual(root.find(".//text:word-count",NS).text,"2")
         quit_editor(ch)
 
+    def test_phase2_caption_and_reference(self):
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("\x1bnn");ch.expect("Numbered caption")
+        ch.send("\r");ch.expect("Caption text")
+        ch.send("A test figure\r");ch.expect("Numbered caption inserted")
+        ch.send("\x1b[1;5F");ch.send("\rSee ")
+        ch.send("\x1bnx");ch.expect("Insert cross-reference")
+        ch.send("\r");ch.expect("Cross-reference inserted")
+        save(ch)
+        root=ET.fromstring(xml(self.p))
+        seq=root.find(".//text:sequence",NS)
+        ref=root.find(".//text:sequence-ref",NS)
+        self.assertEqual(seq.text,"1")
+        self.assertEqual(ref.text,"1")
+        self.assertEqual(seq.get(f"{{{TXT}}}ref-name"),ref.get(f"{{{TXT}}}ref-name"))
+        self.assertIn("A test figure",subprocess.check_output([EXE,"--text",str(self.p)],text=True))
+        quit_editor(ch)
+
+    def test_phase2_numbered_picture_caption(self):
+        image=self.p.with_name('figure.png');image.write_bytes(self.raster_png(2,1))
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send('\x1bnm');ch.expect('Insert PNG/JPEG file:');ch.send(str(image)+'\r')
+        ch.expect('Image width');ch.sendcontrol('u');ch.send('2in\r');ch.expect('Structure updated')
+        ch.send('\x1bnn');ch.expect('Numbered caption');ch.send('\r');ch.expect('Caption text')
+        ch.send('A picture\r');ch.expect('Numbered caption inserted');save(ch)
+        root=ET.fromstring(xml(self.p))
+        paragraphs=root.findall('./office:body/office:text/text:p',NS)
+        self.assertEqual(len(paragraphs),2)
+        self.assertIsNotNone(paragraphs[1].find('text:sequence',NS))
+        quit_editor(ch)
+
+    def test_phase2_counter_scope_dialog(self):
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send('\x1bnv');ch.expect('Insert counter field');ch.send('\r');ch.expect('Counter name')
+        ch.send('Figure\r');ch.expect('Counter field inserted')
+        ch.send('\x1bmq');ch.expect('Named sequence counters');ch.send('\x1b[B\r')
+        ch.expect('Counter numbering properties')
+        ch.sendcontrol('u');ch.send('2\t');ch.sendcontrol('u');ch.send('-\r')
+        ch.expect('Counter numbering updated');save(ch)
+        decl=ET.fromstring(xml(self.p)).find('.//text:sequence-decl',NS)
+        self.assertEqual(decl.get(f'{{{TXT}}}display-outline-level'),'2')
+        self.assertEqual(decl.get(f'{{{TXT}}}separation-character'),'-')
+        quit_editor(ch)
+
+    def test_phase2_chapter_scope_and_forward_reference(self):
+        prefix=CONTENT.split("<office:text>")[0]+"<office:text>"
+        decl='<text:sequence-decls><text:sequence-decl text:name="Figure" text:display-outline-level="1" text:separation-character="-"/></text:sequence-decls>'
+        def seq(n):
+            return (f'<text:p>Figure <text:sequence xmlns:ooow="http://openoffice.org/2004/writer" '
+                    f'text:name="Figure" text:ref-name="seq{n}" style:num-format="1" '
+                    f'text:formula="ooow:Figure+1">99</text:sequence></text:p>')
+        ref='<text:p>See <text:sequence-ref text:ref-name="seq3" text:reference-format="value">99</text:sequence-ref></text:p>'
+        content=prefix+decl+ref+'<text:h text:outline-level="1">One</text:h>'+seq(1)+seq(2)+ '<text:h text:outline-level="1">Two</text:h>'+seq(3)+"</office:text></office:body></office:document-content>"
+        fixture(self.p,content)
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("\x1bmo");ch.expect("Document numbering");ch.send("\r");ch.expect("Document numbering updated")
+        ch.send("\x1bew");ch.expect("Fields updated")
+        save(ch)
+        root=ET.fromstring(xml(self.p))
+        self.assertEqual([x.text for x in root.findall(".//text:sequence",NS)],["1-1","1-2","2-1"])
+        self.assertEqual(root.find(".//text:sequence-ref",NS).text,"2-1")
+        quit_editor(ch)
+
     def test_unsupported_inline_preserved(self):
         content = CONTENT.replace("Hello ", "<text:variable-get text:name='unsupported'>value</text:variable-get>Hello ")
         fixture(self.p, content)
