@@ -51,6 +51,14 @@ static size_t find_outline(XmlTree *tree, size_t *styles)
     return node;
 }
 
+/* Phase 1-4 used a nonstandard element name. Read those documents
+ * losslessly, then normalize it when the numbering manager is applied. */
+static int outline_level(XmlTree *tree,size_t node)
+{
+    return tree_is(tree,node,T("outline-level-style")) ||
+        tree_is(tree,node,T("outline-level-style-number"));
+}
+
 static size_t find_level(XmlTree *tree, size_t root, int level)
 {
     size_t i;
@@ -99,7 +107,7 @@ int outline_rules(Doc *doc, OutlineRule rules[OUTLINE_LEVELS])
             sync = xml_attr(n, S("num-letter-sync"));
             r->levels = integer(xml_attr(n, T("display-levels")), 1, k, 1);
             r->start = integer(xml_attr(n, T("start-value")), 1, 999999, 1);
-            if (!tree_is(&tree, i, T("outline-level-style-number")) ||
+            if (!outline_level(&tree,i) ||
                 (f && *f && (f[1] || !strchr("1aAiI", *f))) ||
                 r->levels < 1 || r->start < 1 || !label_string(pre) ||
                 !label_string(suf) || (sync && strcmp(sync,"false"))) {
@@ -235,13 +243,15 @@ static void level_xml(Buf *out, const OutlineRule *r, int level)
 {
     char f[2];
     f[0] = r->format; f[1] = 0;
-    fmt(out, "<text:outline-level-style-number xmlns:text=\"" NS_TXT "\" xmlns:style=\"" NS_STY
+    fmt(out, "<text:outline-level-style xmlns:text=\"" NS_TXT "\" xmlns:style=\"" NS_STY
         "\" text:level=\"%d\" style:num-format=\"%s\" text:display-levels=\"%d\" text:start-value=\"%d\" style:num-prefix=\"",
         level, f, r->levels, r->start);
     escxml(out, r->prefix);
     str(out, "\" style:num-suffix=\"");
     escxml(out, r->suffix);
-    str(out, "\"/>");
+    str(out,"\"><style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\">"
+        "<style:list-level-label-alignment text:label-followed-by=\"space\"/>"
+        "</style:list-level-properties></text:outline-level-style>");
 }
 
 /* Insert content inside a normal or self-closing element without
@@ -296,7 +306,7 @@ static int patch_level(Buf *raw, const OutlineRule *r, int level)
             ok = append_child(&tree,root,&child,&patched);
             free(child.s);
             k = 5;
-        } else if (tree_is(&tree,node,T("outline-level-style-number")))
+        } else if (outline_level(&tree,node))
             ok = tree_patch_attribute(&tree,node,keys[k],values[k],&patched);
 iteration:
         tree_free(&tree);
@@ -308,6 +318,84 @@ iteration:
         *raw = patched;
     }
     return ok;
+}
+
+static int outline_normalize(Buf *raw)
+{
+    XmlTree tree={0};
+    Buf next={0};
+    size_t i,root,styles,last=0;
+    int ok=0;
+    if(!tree_parse(&tree,1,"styles.xml",raw->s,raw->n) || tree.limited) goto done;
+    root=find_outline(&tree,&styles);
+    if(root==NO_NODE) goto done;
+    for(i=tree.n[root].first;i!=NO_NODE;i=tree.n[i].next) {
+        XmlNode *n=&tree.n[i];
+        size_t z;
+        if(!tree_is(&tree,i,T("outline-level-style-number"))) continue;
+        z=n->start+1;
+        while(z<n->open_end && !strchr(" \t\r\n/>",raw->s[z])) z++;
+        if(z<n->start+7 || memcmp(raw->s+z-7,"-number",7)) goto done;
+        add(&next,raw->s+last,z-7-last);last=z;
+        if(n->close_start>=n->open_end) {
+            z=n->close_start+2;
+            while(z<n->end && !strchr(" \t\r\n>",raw->s[z])) z++;
+            if(z<n->close_start+7 || memcmp(raw->s+z-7,"-number",7)) goto done;
+            add(&next,raw->s+last,z-7-last);last=z;
+        }
+    }
+    add(&next,raw->s+last,raw->n-last);
+    free(raw->s);*raw=next;memset(&next,0,sizeof next);ok=1;
+done:
+    free(next.s);tree_free(&tree);return ok;
+}
+
+/* Writer uses a named default-outline-level mapping to activate numbering.
+ * Never change an existing mapping or attach numbering to a body style.
+ * When no mapping is present, use its conventional Heading N style if
+ * available, otherwise add a new neutral named paragraph style. */
+static int outline_mappings(Buf *raw)
+{
+    int level;
+    for(level=1;level<=10;level++) {
+        XmlTree tree={0};
+        Buf next={0},child={0};
+        size_t i,styles,root,candidate=NO_NODE;
+        char name[64],display[32],number[16],unique[64];
+        unsigned serial=0;
+        int found=0,ok=0;
+        if(!tree_parse(&tree,1,"styles.xml",raw->s,raw->n) || tree.limited) goto done;
+        root=find_outline(&tree,&styles);
+        if(root==NO_NODE || styles==NO_NODE) goto done;
+        snprintf(name,sizeof name,"Heading_20_%d",level);
+        snprintf(display,sizeof display,"Heading %d",level);
+        snprintf(number,sizeof number,"%d",level);
+        for(i=tree.n[styles].first;i!=NO_NODE;i=tree.n[i].next) {
+            const char *family,*n,*d,*l;
+            if(!tree_is(&tree,i,S("style"))) continue;
+            family=xml_attr(&tree.n[i],S("family"));
+            if(!family || strcmp(family,"paragraph")) continue;
+            l=xml_attr(&tree.n[i],S("default-outline-level"));
+            if(l && !strcmp(l,number)) {found=1;break;}
+            n=xml_attr(&tree.n[i],S("name"));d=xml_attr(&tree.n[i],S("display-name"));
+            if(!l && ((n && !strcmp(n,name)) || (d && !strcmp(d,display))) &&
+                !xml_attr(&tree.n[i],S("list-style-name")))
+                candidate=i;
+        }
+        if(found) {ok=1;goto done;}
+        if(candidate!=NO_NODE) ok=tree_patch_attribute(&tree,candidate,S("default-outline-level"),number,&next);
+        else {
+            do {snprintf(unique,sizeof unique,"Oddtext_Heading_%d_%u",level,++serial);} while(strstr(raw->s,unique));
+            fmt(&child,"<style:style xmlns:style=\"" NS_STY "\" style:name=\"%s\" "
+                "style:family=\"paragraph\" style:default-outline-level=\"%d\"/>",unique,level);
+            ok=append_child(&tree,styles,&child,&next);
+        }
+        if(ok) {free(raw->s);*raw=next;memset(&next,0,sizeof next);}
+done:
+        tree_free(&tree);free(next.s);free(child.s);
+        if(!ok) return 0;
+    }
+    return 1;
 }
 
 int outline_write(Doc *doc, const OutlineRule rules[10], int level, Buf *out)
@@ -332,16 +420,18 @@ int outline_write(Doc *doc, const OutlineRule rules[10], int level, Buf *out)
         for (k = 0; k < 10; k++)
             level_xml(&child,&rules[k],k+1);
         str(&child,"</text:outline-style>");
-        ok = append_child(&tree,styles,&child,out);
+        ok = append_child(&tree,styles,&child,&raw);
     } else {
         add(&raw,src,len);
         for (k = 0; k < 10; k++)
             if ((level < 0 || level == k) &&
                 (rules[k].protected_level || !patch_level(&raw,&rules[k],k+1)))
                 goto done;
-        *out = raw;
-        memset(&raw,0,sizeof raw);
         ok = 1;
+    }
+    if(ok) {
+        ok=outline_normalize(&raw) && outline_mappings(&raw);
+        if(ok) {*out=raw;memset(&raw,0,sizeof raw);}
     }
 done:
     free(raw.s);

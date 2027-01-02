@@ -3958,6 +3958,49 @@ done:
     tree_free(&tree);
 }
 
+/* The frame is atomic on screen, but its simple paragraph and geometry
+ * are editable through this explicit dialog. */
+static void text_frame_command(Editor *editor)
+{
+    XmlTree tree={0};
+    Doc *doc=editor->d;
+    Block *b=&doc->b[editor->pos.b];
+    size_t p,frame,content,target=editor->pos.b;
+    Buf old={0},xml={0};
+    FormField f[3];
+    char w[32],h[32];
+    double width=216,height=72;
+    if(doc->tracked || !current_tree(editor,&tree)) return;
+    p=tree_block_node(&tree,target);
+    if(p==NO_NODE || !tree_is(&tree,tree.n[p].parent,NS_OFF "|text")) goto unsafe;
+    frame=text_frame_find(&tree,p,&content);
+    if(frame!=NO_NODE) {
+        if(!text_frame_plain(&tree,content,&old)) goto unsafe;
+        width=picture_length(xml_attr(&tree.n[frame],NS_SVG "|width"));
+        height=picture_length(xml_attr(&tree.n[frame],NS_SVG "|height"));
+        if(!width || !height) goto unsafe;
+    } else if(b->ro || b->table!=NO_NODE || b->list!=NO_NODE) goto unsafe;
+    snprintf(w,sizeof w,"%.6gpt",width);snprintf(h,sizeof h,"%.6gpt",height);
+    form_init(f,"Width",w,"Physical frame width, 24-720pt.");
+    form_init(f+1,"Height",h,"Physical frame height, 24-720pt.");
+    form_init(f+2,"Text",old.s?old.s:"","Plain text; rich or floating frames remain protected.");
+    if(form_run(editor,frame==NO_NODE?" Insert text frame ":" Text frame properties ",f,3,NULL,NULL,NULL,NULL)) {
+        width=picture_length(f[0].value.s);height=picture_length(f[1].value.s);
+        if(width<24 || width>720 || height<24 || height>720 || !f[2].value.n || f[2].value.n>8192)
+            message(editor,"Enter frame dimensions and nonempty text");
+        else if(text_frame_change(&tree,p,frame,content,f[2].value.s,width,height,&xml) &&
+            commit_structure(editor,&xml,0,target+(frame==NO_NODE?1:0)))
+            message(editor,"Text frame updated (Ctrl-Z to undo)");
+        else message(editor,"%s",error_msg);
+    }
+    form_free(f,3);
+    goto done;
+unsafe:
+    message(editor,"Select an ordinary paragraph or simple standalone text frame");
+done:
+    free(old.s);free(xml.s);tree_free(&tree);
+}
+
 /* Insert a local PNG/JPEG or edit the standalone as-character image at
  * the cursor. All modifications go through the normal source revision and
  * undo path; the original package resource is never destroyed. */
@@ -6795,8 +6838,9 @@ static void caption_index(Editor *editor,int tables)
         }
         i=tree.n[cache].first;
         if(i==NO_NODE || tree.n[i].kind!=XN_COMMENT ||
-            strcmp(tree.n[i].value,"Oddtext unpaginated cache")) goto unsafe;
-        for(j=i+1;j<tree.count && tree.n[j].start<tree.n[cache].close_start;j++) {
+            strcmp(tree.n[i].value,"Oddtext unpaginated cache")) {
+            if(!confirm_delete_structure(editor,"Rebuild Writer-resaved index cache? Source and styles retained.")) goto done;
+        } else for(j=i+1;j<tree.count && tree.n[j].start<tree.n[cache].close_start;j++) {
             XmlNode *n=&tree.n[j];
             if(n->part!=0) goto unsafe;
             if(n->kind==XN_TEXT) continue;
@@ -6910,10 +6954,17 @@ static void toc_insert(Editor *editor)
             tree.n[cache].close_start < tree.n[cache].open_end)
             goto unsafe;
         i = tree.n[cache].first;
+        {
+            const char *outline=xml_attr(&tree.n[source],NS_TXT "|use-outline-level");
+            const char *marks=xml_attr(&tree.n[source],NS_TXT "|use-index-marks");
+            const char *styles=xml_attr(&tree.n[source],NS_TXT "|use-index-source-styles");
+            if((outline && strcmp(outline,"true")) || (marks && strcmp(marks,"false")) ||
+                (styles && strcmp(styles,"false"))) goto unsafe;
+        }
         if (i == NO_NODE || tree.n[i].kind != XN_COMMENT || strcmp(tree.n[i].value,
-                "Oddtext unpaginated cache"))
-            goto unsafe;
-        for (j = i + 1; j < tree.count && tree.n[j].start < tree.n[cache].close_start; j++) {
+                "Oddtext unpaginated cache")) {
+            if(!confirm_delete_structure(editor,"Rebuild Writer-resaved contents cache? Source and styles retained.")) goto done;
+        } else for (j = i + 1; j < tree.count && tree.n[j].start < tree.n[cache].close_start; j++) {
             XmlNode *n = &tree.n[j];
             if (n->part != 0)
                 goto unsafe;
@@ -6952,10 +7003,10 @@ static void toc_insert(Editor *editor)
     for (i = 0; i < editor->d->n; i++) {
         Block *b = &editor->d->b[i];
         Buf heading = {0};
-        if (b->hidden || b->invisible || !b->heading || b->heading > depth || b->table != NO_NODE || b->ro)
+        if (b->hidden || b->invisible || !b->heading || b->heading > depth || b->table != NO_NODE || (b->ro && !b->inline_edit))
             continue;
-        for (j = 0; j < b->n; j++)
-            utfput(&heading, b->g[j].ch == '\n' || b->g[j].ch == '\t' ? ' ' : b->g[j].ch);
+        if(b->outline_label) {str(&heading,b->outline_label);str(&heading," ");}
+        fields_block_text(editor->d,b,&heading);
         if (!heading.n) {
             free(heading.s);
             continue;
@@ -7005,7 +7056,7 @@ static void toc_insert(Editor *editor)
                 fmt(&index, "<text:table-of-content-entry-template text:outline-level=\"%d\" text:style-name=\"",
                     level);
                 escxml(&index, style);
-                str(&index, "\"><text:index-entry-text/><text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\"/><text:index-entry-page-number/></text:table-of-content-entry-template>");
+                str(&index, "\"><text:index-entry-chapter/><text:index-entry-text/><text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\"/><text:index-entry-page-number/></text:table-of-content-entry-template>");
             }
         str(&index, "</text:table-of-content-source><text:index-body>");
         add(&index, body.s, body.n);
@@ -8920,6 +8971,7 @@ static int available(Editor *editor, int a)
         return !editor->d->tracked;
     case A_SECTION:
         return !editor->d->tracked && !block->ro && block->style_safe;
+    case A_TEXT_FRAME:
     case A_PICTURE:
         return !editor->d->tracked;
     case A_FOOTNOTE:
@@ -9886,6 +9938,7 @@ static void help(Editor *e)
         "Insert > Page header/footer edits a shared simple master-page paragraph. Contents inserts or refreshes a heading index; printing lays out live entries with page numbers; Section wraps top-level paragraphs. Page break before toggles a manual break.",
         "",
         "# Views and navigation",
+        "Insert > Text frame (Q) inserts or edits a plain standalone as-character frame with width and height.",
         "View > Expand embedded objects shows standalone frames as approximate boxes; Reveal Codes and inline objects stay compact. Set expand_objects = off in preferences to default to compact.",
         "View > Text editor view uses all available editing columns, soft-wrapping without adding line breaks. On by default for plain text, off for ODT. Switching is view-only; formatting and file type are preserved.",
         "View > Reveal Codes (Alt-R), ODT structure (Alt-T), Outline (Alt-Y), Outline pane (Alt-7), statistics and diagnostics. Ctrl-L refreshes.",
@@ -11039,6 +11092,9 @@ static int execute(Editor *editor, int a)
         break;
     case A_CAPTION:
         caption_command(editor);
+        break;
+    case A_TEXT_FRAME:
+        text_frame_command(editor);
         break;
     case A_PICTURE:
         picture_command(editor);

@@ -1349,3 +1349,8 @@ On Linux virtual consoles, Shift-arrow may be indistinguishable from an ordinary
 - Phase 4: native equal-width section columns, gap and flow properties,
   column-break rendering, section context in Reveal Codes, and multi-page
   column flow in PS/PDF with preserved complex imported styles.
+
+- Phase 5: standalone native text frames, Writer interoperability fixes
+  for outline element/mappings, resaved generated indexes and
+  canonicalized column styles; optional Writer round-trip smoke tests
+  and ODT feature coverage assessment.

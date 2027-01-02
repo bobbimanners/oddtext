@@ -157,6 +157,7 @@ enum {
     A_PAGE_REFERENCE,
     A_CAPTION_REFERENCE,
     A_SECTION_COLUMNS,
+    A_TEXT_FRAME,
     A_COUNT
 };
 #include "appearance.h"

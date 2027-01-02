@@ -6,18 +6,25 @@
 #define O(x) NS_OFF "|" x
 #define F(x) NS_FO "|" x
 
-int columns_gap_valid(const char *gap)
+static double column_points(const char *gap)
 {
     char *end;
-    double n=strtod(gap,&end),scale;
-    if(end==gap || !(n>=0)) return 0;
+    double n,scale;
+    if(!gap) return 0;
+    n=strtod(gap,&end);
+    if(end==gap || !(n>=0)) return -1;
     if(!strcmp(end,"in")) scale=72;
     else if(!strcmp(end,"cm")) scale=72/2.54;
     else if(!strcmp(end,"mm")) scale=72/25.4;
     else if(!strcmp(end,"pt")) scale=1;
     else if(!strcmp(end,"pc")) scale=12;
-    else return 0;
-    return n*scale<=144;
+    else return -1;
+    return n*scale<=144?n*scale:-1;
+}
+
+int columns_gap_valid(const char *gap)
+{
+    return gap && column_points(gap)>=0;
 }
 
 static int find_style(XmlTree *tree,const char *name,size_t *found)
@@ -63,8 +70,10 @@ int columns_read(XmlTree *content,XmlTree *styles,size_t section,SectionColumns 
         else if(tree->n[i].kind!=XN_TEXT) return -1;
     if(prop==NO_NODE) return 0;
     for(i=0;i<tree->n[prop].na;i++) {
-        if(strcmp(tree->n[prop].a[i].name,T("dont-balance-text-columns"))) return -1;
+        const char *key=tree->n[prop].a[i].name;
         v=tree->n[prop].a[i].value;
+        if(!strcmp(key,S("editable")) && !strcmp(v,"false")) continue;
+        if(strcmp(key,T("dont-balance-text-columns"))) return -1;
         if(strcmp(v,"true") && strcmp(v,"false")) return -1;
         c->unbalanced=!strcmp(v,"true");
     }
@@ -85,25 +94,39 @@ int columns_read(XmlTree *content,XmlTree *styles,size_t section,SectionColumns 
     for(i=0;i<tree->n[col].na;i++)
         if(strcmp(tree->n[col].a[i].name,F("column-count")) &&
             strcmp(tree->n[col].a[i].name,F("column-gap"))) return -1;
-    /* Some producers serialize identical explicit column descriptions.
-     * Accept the unambiguous equal widths with zero per-column indents. */
+    /* Writer canonicalizes equal-width columns as relative integer
+     * widths (rounding can differ by one) and half-gap inner indents.
+     * Accept only that unambiguous pattern, never silently flatten an
+     * unequal-width or decorated imported section style. */
     {
-        const char *relative=NULL;
+        long relative=0;
         int seen=0;
         size_t j;
+        double gap=column_points(c->gap);
         for(i=tree->n[col].first;i!=NO_NODE;i=tree->n[i].next) {
             const char *w;
+            char *end;
+            long value;
+            double start,finish,expected_start,expected_finish;
             if(tree->n[i].kind==XN_TEXT) continue;
             if(!tree_is(tree,i,S("column")) || tree->n[i].first!=NO_NODE) return -1;
             w=xml_attr(&tree->n[i],S("rel-width"));
-            if(!w || !*w || (relative && strcmp(relative,w))) return -1;
-            relative=w;seen++;
+            if(!w) return -1;
+            value=strtol(w,&end,10);
+            if(value<1 || value>100000000L || strcmp(end,"*") ||
+                (relative && value!=relative && (relative<100 || value<100 || value-relative>1 || relative-value>1))) return -1;
+            if(!relative) relative=value;
+            start=column_points(xml_attr(&tree->n[i],F("start-indent")));
+            finish=column_points(xml_attr(&tree->n[i],F("end-indent")));
+            expected_start=seen?gap/2:0;
+            expected_finish=seen+1==c->count?0:gap/2;
+            if(start<0 || finish<0 || start-expected_start>.05 || expected_start-start>.05 ||
+                finish-expected_finish>.05 || expected_finish-finish>.05) return -1;
+            seen++;
             for(j=0;j<tree->n[i].na;j++) {
-                const char *key=tree->n[i].a[j].name,*value=tree->n[i].a[j].value;
-                if(!strcmp(key,S("rel-width"))) continue;
-                if((!strcmp(key,F("start-indent")) || !strcmp(key,F("end-indent"))) &&
-                    columns_gap_valid(value) && strtod(value,NULL)==0) continue;
-                return -1;
+                const char *key=tree->n[i].a[j].name;
+                if(strcmp(key,S("rel-width")) && strcmp(key,F("start-indent")) &&
+                    strcmp(key,F("end-indent"))) return -1;
             }
         }
         if(seen && seen!=c->count) return -1;

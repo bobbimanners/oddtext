@@ -319,3 +319,92 @@ protected:
     err("Rich caption protected in dialog; edit the caption paragraph directly");
     return 0;
 }
+
+/* A fixed-size, standalone as-character text frame. Other anchors,
+ * multiple children, transformations and rich contents are left intact. */
+size_t text_frame_find(XmlTree *tree,size_t paragraph,size_t *content)
+{
+    size_t i,j,frame=NO_NODE,box=NO_NODE;
+    *content=NO_NODE;
+    if(!tree_is(tree,paragraph,T("p"))) return NO_NODE;
+    for(i=tree->n[paragraph].first;i!=NO_NODE;i=tree->n[i].next) {
+        XmlNode *n=&tree->n[i];
+        if(tree_is(tree,i,D("frame")) && frame==NO_NODE) frame=i;
+        else if(n->kind!=XN_TEXT || !tree_whitespace(tree,n->part,n->start,n->end)) return NO_NODE;
+    }
+    if(frame==NO_NODE) return NO_NODE;
+    {
+        const char *anchor=xml_attr(&tree->n[frame],T("anchor-type"));
+        if(!anchor || strcmp(anchor,"as-char") || xml_attr(&tree->n[frame],D("transform")) ||
+            xml_attr(&tree->n[frame],NS_STY "|rel-width") || xml_attr(&tree->n[frame],NS_STY "|rel-height"))
+            return NO_NODE;
+    }
+    for(i=tree->n[frame].first;i!=NO_NODE;i=tree->n[i].next) {
+        XmlNode *n=&tree->n[i];
+        if(tree_is(tree,i,D("text-box")) && box==NO_NODE) box=i;
+        else if(n->kind!=XN_TEXT || !tree_whitespace(tree,n->part,n->start,n->end)) return NO_NODE;
+    }
+    if(box==NO_NODE) return NO_NODE;
+    for(j=tree->n[box].first;j!=NO_NODE;j=tree->n[j].next) {
+        XmlNode *n=&tree->n[j];
+        if(tree_is(tree,j,T("p")) && *content==NO_NODE) *content=j;
+        else if(n->kind!=XN_TEXT || !tree_whitespace(tree,n->part,n->start,n->end)) return NO_NODE;
+    }
+    return *content==NO_NODE?NO_NODE:frame;
+}
+
+int text_frame_plain(XmlTree *tree,size_t content,Buf *out)
+{
+    size_t i;
+    for(i=tree->n[content].first;i!=NO_NODE;i=tree->n[i].next) {
+        XmlNode *n=&tree->n[i];
+        if(n->kind==XN_TEXT && !n->truncated && !strpbrk(n->value,"\r\n\t")) str(out,n->value);
+        else if(tree_is(tree,i,T("s")) && n->first==NO_NODE) {
+            const char *v=xml_attr(n,T("c"));
+            char *end;
+            long count=v?strtol(v,&end,10):1;
+            if((v && *end) || count<1 || count>4096 || n->na>(v?1u:0u)) return 0;
+            while(count--) str(out," ");
+        } else return 0;
+        if(out->n>8192) return 0;
+    }
+    return 1;
+}
+
+int text_frame_change(XmlTree *tree,size_t paragraph,size_t frame,size_t content,const char *text,
+    double width,double height,Buf *out)
+{
+    Buf body={0},staged={0},resized={0};
+    XmlTree parsed={0};
+    size_t i;
+    int ok=0;
+    if(width<24 || height<24 || width>720 || height>720 || strlen(text)>8192) goto done;
+    while(*text) {
+        if(*text==' ') str(&body,"<text:s xmlns:text=\"" NS_TXT "\"/>");
+        else {char c[2];c[0]=*text;c[1]=0;escxml(&body,c);}
+        text++;
+    }
+    if(frame!=NO_NODE) {
+        XmlNode *n=&tree->n[content];
+        if(n->close_start<n->open_end) goto done;
+        if(!tree_replace(tree,0,n->open_end,n->close_start,body.s,body.n,&staged) ||
+            !tree_parse(&parsed,0,"content.xml",staged.s,staged.n) || parsed.limited) goto done;
+        for(i=0;i<parsed.count;i++) if(tree_is(&parsed,i,D("frame")) &&
+            parsed.n[i].start==tree->n[frame].start) break;
+        if(i<parsed.count) ok=frame_size(&parsed,i,width,height,out);
+    } else {
+        char name[64];
+        unsigned serial=0;
+        do {snprintf(name,sizeof name,"Oddtext_Frame_%u",++serial);} while(strstr(tree->raw[0],name));
+        fmt(&resized,"<text:p xmlns:text=\"" NS_TXT "\"><draw:frame xmlns:draw=\"" NS_DRAW
+            "\" xmlns:svg=\"" NS_SVG "\" draw:name=\"%s\" text:anchor-type=\"as-char\" "
+            "svg:width=\"%.6gpt\" svg:height=\"%.6gpt\"><draw:text-box><text:p>",name,width,height);
+        if(body.n) add(&resized,body.s,body.n);
+        str(&resized,"</text:p></draw:text-box></draw:frame></text:p>");
+        ok=tree_replace(tree,0,tree->n[paragraph].end,tree->n[paragraph].end,resized.s,resized.n,out);
+    }
+done:
+    free(body.s);free(staged.s);free(resized.s);tree_free(&parsed);
+    if(!ok) err("Cannot safely change simple text frame");
+    return ok;
+}

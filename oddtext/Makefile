@@ -35,9 +35,11 @@ test: oddtext tests/xml_probe tests/style_cache_probe
 	python3 tests/test_navigation_cache.py
 	python3 tests/test_xmlparse.py
 	python3 tests/test_oddtext.py
+test-interop: oddtext
+	python3 tests/test_interoperability.py
 install: oddtext
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 oddtext $(DESTDIR)$(PREFIX)/bin/oddtext
 clean:
 	rm -f $(OBJ) oddtext tests/xml_probe tests/style_cache_probe
-.PHONY: all test install clean
+.PHONY: all test test-interop install clean

@@ -2408,12 +2408,73 @@ static int picture(Doc *doc, Block *block, PsPage *page, double *first_need)
     return 1;
 }
 
+/* Standalone simple text boxes flow as one reserved rectangle. The
+ * terminal does not attempt to edit their inner glyphs directly.
+ * Unknown frame graphics are rendered as plain text with a warning. */
+static size_t frame_line(PsChar *c,size_t a,size_t n,double room)
+{
+    size_t z=a,last=a;
+    double w=0;
+    while(z<n && (z==a || w+c[z].width<=room)) {
+        w+=c[z].width;
+        if(c[z].space) last=z+1;
+        z++;
+    }
+    return z<n && last>a?last:z;
+}
+
+static int text_frame(Doc *doc,Block *block,PsPage *p)
+{
+    size_t content,frame,i=0,n=0,a,z,lines=0;
+    XmlTree *tree=doc->tree;
+    Buf text={0};
+    PsChar *chars=NULL;
+    PsStyle style;
+    PsPage region;
+    double width,height,room,left,right,x,spacing,maximum,need;
+    int align,ok=0;
+    if(!tree || block->node==NO_NODE || block->table!=NO_NODE) return 0;
+    frame=text_frame_find(tree,block->node,&content);
+    if(frame==NO_NODE || !text_frame_plain(tree,content,&text)) goto done;
+    width=picture_length(xml_attr(&tree->n[frame],NS_SVG "|width"));
+    height=picture_length(xml_attr(&tree->n[frame],NS_SVG "|height"));
+    if(width<24 || height<24) goto done;
+    left=p->left;right=p->width-p->right;maximum=p->height-p->top-p->bottom;
+    if(width>right-left) {width=right-left;p->warnings|=PS_WARN_LAYOUT;}
+    if(height>maximum) {height=maximum;p->warnings|=PS_WARN_LAYOUT;}
+    if(width<24) goto done;
+    style=char_style(doc,block,0,p);spacing=style.size*1.2;
+    room=width-12;
+    chars=xmalloc((text.n+1)*sizeof *chars);
+    while(i<text.n) chars[n++]=character(utfget(text.s,text.n,&i),style,p);
+    for(a=0;a<n;a=z) {z=frame_line(chars,a,n,room);lines++;}
+    need=spacing*(lines?lines:1)+12;
+    if(need>maximum) {p->warnings|=PS_WARN_LAYOUT;goto done;}
+    if(need>height) {height=need;p->warnings|=PS_WARN_LAYOUT;}
+    if(xml_attr(&tree->n[frame],NS_DRAW "|style-name")) p->warnings|=PS_WARN_LAYOUT;
+    if(page_break(doc,block,P_BREAK,p) && p->active && p->used) end_page(p);
+    begin_page(p);
+    if(p->used && p->y-height<body_bottom(p)) {end_page(p);begin_page(p);}
+    if(p->counting && p->page_numbers) p->page_numbers[block-doc->b]=p->pages;
+    align=block_align(doc,block);
+    x=align==1?left+(right-left-width)/2:align==2?right-width:left;
+    region=*p;region.region=1;region.font=-1;region.y=p->y-6;
+    for(a=0;a<n;a=z) {
+        z=frame_line(chars,a,n,room);
+        draw_line(&region,chars,a,z,x+6,x+width-6,0,0,style.size,120,1);
+    }
+    p->warnings|=region.warnings;p->font=-1;p->y-=height;p->used=1;ok=1;
+    if(page_break(doc,block,P_BREAK_AFTER,p)) end_page(p);
+done:
+    free(text.s);free(chars);return ok;
+}
+
 /* Only Oddtext's native, deliberately unpaginated index cache is
  * replaced at print time. Foreign indexes are preserved as imported. */
 static int toc_find(Doc *doc, PsToc *toc,int kind)
 {
     XmlTree *tree = doc->tree;
-    size_t i, j, u, idx = NO_NODE;
+    size_t i,j,idx=NO_NODE;
     const char *tag=kind==1?PS_TXT("illustration-index"):kind==2?PS_TXT("table-index"):PS_TXT("table-of-content");
     const char *name_expected=kind==1?"Oddtext Figures":kind==2?"Oddtext Tables":"Oddtext Contents";
     toc->kind=kind;
@@ -2424,23 +2485,30 @@ static int toc_find(Doc *doc, PsToc *toc,int kind)
     for (i = 0; i < tree->count; i++)
         if (tree_is(tree, i, tag)) {
             const char *name = xml_attr(&tree->n[i], PS_TXT("name"));
-            int depth = 10;
+            int depth=10,source_ok=0,body=0;
             if (!name || strcmp(name, name_expected))
                 continue;
             for (j = tree->n[i].first; j != NO_NODE; j = tree->n[j].next) {
                 if (tree_is(tree, j, PS_TXT("table-of-content-source"))) {
                     const char *v = xml_attr(&tree->n[j], PS_TXT("outline-level"));
-                    if (v && atoi(v) >= 1 && atoi(v) <= 10)
-                        depth = atoi(v);
+                    const char *outline=xml_attr(&tree->n[j],PS_TXT("use-outline-level"));
+                    const char *marks=xml_attr(&tree->n[j],PS_TXT("use-index-marks"));
+                    const char *styles=xml_attr(&tree->n[j],PS_TXT("use-index-source-styles"));
+                    if(v && atoi(v)>=1 && atoi(v)<=10) depth=atoi(v);
+                    if(!kind && (!outline || !strcmp(outline,"true")) && (!marks || !strcmp(marks,"false")) &&
+                        (!styles || !strcmp(styles,"false"))) source_ok=1;
                 }
-                if (tree_is(tree, j, PS_TXT("index-body"))) {
-                    u = tree->n[j].first;
-                    if (u != NO_NODE && tree->n[u].kind == XN_COMMENT &&
-                        !strcmp(tree->n[u].value, "Oddtext unpaginated cache"))
-                        idx = i;
+                if(kind && tree_is(tree,j,kind==1?PS_TXT("illustration-index-source"):PS_TXT("table-index-source"))) {
+                    const char *cat=xml_attr(&tree->n[j],PS_TXT("caption-sequence-name"));
+                    const char *format=xml_attr(&tree->n[j],PS_TXT("caption-sequence-format"));
+                    const char *use=xml_attr(&tree->n[j],PS_TXT("use-caption"));
+                    if(cat && !strcmp(cat,kind==1?"Figure":"Table") && format && !strcmp(format,"text") &&
+                        (!use || !strcmp(use,"true"))) source_ok=1;
                 }
+                if(tree_is(tree,j,PS_TXT("index-body"))) body=1;
             }
-            if (idx == i) {
+            if (source_ok && body) {
+                idx=i;
                 toc->depth = depth;
                 break;
             }
@@ -2463,7 +2531,7 @@ static int toc_find(Doc *doc, PsToc *toc,int kind)
 static int toc_heading(Block *b, int depth)
 {
     return b->heading > 0 && b->heading <= depth && !b->hidden && !b->invisible &&
-        b->table == NO_NODE && !b->ro && b->n;
+        b->table == NO_NODE && (!b->ro || b->inline_edit) && b->n;
 }
 
 /* Use a constant-width page-number reserve on BOTH passes: the output
@@ -2723,7 +2791,7 @@ static void print_body(Doc *doc, PsPage *page)
                         paragraph(doc, &doc->b[k], page);
                 i = z - 1;
             }
-        } else if (!picture(doc, block, page, NULL))
+        } else if (!picture(doc, block, page, NULL) && !text_frame(doc,block,page))
             paragraph(doc, block, page);
         else if(page->counting && page->page_numbers) page->page_numbers[i]=page->pages;
         if (ferror(page->out))

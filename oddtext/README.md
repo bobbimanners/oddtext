@@ -250,3 +250,18 @@ inherited properties), nested sections, notes, figures, tables and
 explicit page breaks inside column sections are preserved in ODT;
 the native renderer falls back to ordinary flow with a layout warning.
 Page-level multi-column master layouts are not edited by this command.
+
+### Simple text frames and interoperability
+
+Insert > Text frame (Alt-N, Q) inserts a standalone as-character text
+frame after an ordinary paragraph, or edits a selected simple text
+frame. Enter width, height and plain text. The existing expanded
+object display previews the frame size; the native renderer wraps
+the text in the specified width and reserves its height (expanding
+the printed region with a warning rather than clipping overflowing
+text). Rich/floating frames remain protected.
+
+See [ODT-COVERAGE.md](ODT-COVERAGE.md) for the post-Phase 5 coverage
+and interoperability assessment. `make test-interop` is optional
+and uses actual LibreOffice Writer conversions and PDF text checks;
+it introduces no application runtime dependency.

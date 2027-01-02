@@ -3810,8 +3810,10 @@ class Oddtext(unittest.TestCase):
         self.assertEqual(xml(self.p),content.encode())
         with zipfile.ZipFile(self.p) as z:
             styles=ET.fromstring(z.read("styles.xml"))
-            rules=styles.findall(".//text:outline-level-style-number",NS)
+            rules=styles.findall(".//text:outline-level-style",NS)
             self.assertEqual(len(rules),10)
+            mappings={x.get(f"{{{STY}}}default-outline-level") for x in styles.findall(".//style:style",NS)}
+            self.assertTrue(set(map(str,range(1,11))).issubset(mappings))
             self.assertEqual(rules[3].get(f"{{{TXT}}}display-levels"),"4")
         text=subprocess.check_output([EXE,"--text",str(self.p)],text=True)
         for line in ("1. First","1.1. Second","1.1.1. Third","1.1.1.1. Fourth","1.2. Another","2. Next"):
@@ -3842,6 +3844,7 @@ class Oddtext(unittest.TestCase):
         with zipfile.ZipFile(self.p) as z:
             new=z.read("styles.xml")
             self.assertIn(geometry.encode(),new)
+            self.assertNotIn(b"outline-level-style-number",new)
             self.assertIn(b'style:num-format="I"',new)
         self.assertIn("I.5. Child",subprocess.check_output([EXE,"--text",str(self.p)],text=True))
         quit_editor(ch)
@@ -4023,6 +4026,36 @@ class Oddtext(unittest.TestCase):
         pages=re.split(rb'%%Page: (\d+) \d+\n',ps)
         target=int(pages[-2])
         self.assertRegex(pages[2],re.compile(rb'\(See *\) show.*?\('+str(target).encode()+rb'\) show',re.S))
+
+    def test_phase5_text_frame_insert_edit_render_undo(self):
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("Before");ch.send("\x1bnq");ch.expect("Insert text frame")
+        ch.send("\t\tBox text & detail\r");ch.expect("Text frame updated");save(ch)
+        before=xml(self.p)
+        root=ET.fromstring(before)
+        frame=root.find(".//draw:frame",NS)
+        self.assertEqual(frame.get(f"{{{TXT}}}anchor-type"),"as-char")
+        self.assertIn("Box",ET.tostring(frame).decode())
+        ps=subprocess.check_output([EXE,"--postscript",str(self.p)])
+        self.assertIn(b"(Box text & detail) show",ps)
+        ch.send("\x1bnq");ch.expect("Text frame properties")
+        ch.send("\t\t");ch.sendcontrol("u");ch.send("Edited text\r");ch.expect("Text frame updated")
+        save(ch);self.assertIn(b"Edited",xml(self.p))
+        ch.sendcontrol("z");ch.expect("Undo");save(ch);self.assertEqual(xml(self.p),before)
+        quit_editor(ch)
+
+    def test_phase5_writer_resaved_index_cache_is_visible(self):
+        prefix=CONTENT.split("<office:text>")[0]+"<office:text>"
+        idx='<text:illustration-index text:name="Oddtext Figures" text:protected="true"><text:illustration-index-source text:caption-sequence-name="Figure" text:caption-sequence-format="text"/><text:index-body><text:index-title text:name="Oddtext Figures"><text:p>List of Figures</text:p></text:index-title><text:p text:style-name="Body">Cached figure</text:p></text:index-body></text:illustration-index>'
+        fixture(self.p,prefix+idx+"<text:p>Body</text:p></office:text></office:body></office:document-content>")
+        original=xml(self.p)
+        self.assertIn("Cached figure",subprocess.check_output([EXE,"--text",str(self.p)],text=True))
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("\x1bny");ch.expect("Rebuild Writer-resaved index cache")
+        ch.send("\x1b[C\r");ch.expect("List of Figures refreshed")
+        save(ch);self.assertIn(b"Oddtext unpaginated cache",xml(self.p))
+        ch.sendcontrol("z");ch.expect("Undo");save(ch);self.assertEqual(xml(self.p),original)
+        quit_editor(ch)
 
     def test_unsupported_inline_preserved(self):
         content = CONTENT.replace("Hello ", "<text:variable-get text:name='unsupported'>value</text:variable-get>Hello ")

@@ -624,20 +624,17 @@ static void project(Doc *doc, XmlTree *tree, size_t i, Block context)
                 return;
         }
     }
-    /* Our cached contents are visible as protected paragraphs. Other
-     * applications' indexes remain opaque: their layout may be complex. */
-    if ((tree_is(tree, i, X(NS_TXT, "table-of-content")) && eq(get(n, X(NS_TXT, "name")), "Oddtext Contents")) ||
-        (tree_is(tree, i, X(NS_TXT, "illustration-index")) && eq(get(n, X(NS_TXT, "name")), "Oddtext Figures")) ||
-        (tree_is(tree, i, X(NS_TXT, "table-index")) && eq(get(n, X(NS_TXT, "name")), "Oddtext Tables"))) {
+    /* Generated index caches (including Writer-resaved indexes) are
+     * visible but read-only. Keep the source and all original XML. */
+    if (tree_is(tree,i,X(NS_TXT,"table-of-content")) ||
+        tree_is(tree,i,X(NS_TXT,"illustration-index")) ||
+        tree_is(tree,i,X(NS_TXT,"table-index"))) {
         for (j = n->first; j != NO_NODE; j = tree->n[j].next)
             if (tree_is(tree, j, X(NS_TXT, "index-body"))) {
                 size_t k = tree->n[j].first, before = doc->n;
                 Block sub = context;
                 sub.ro = 1;
-                if (k == NO_NODE || tree->n[k].kind != XN_COMMENT || !eq(tree->n[k].value,
-                        "Oddtext unpaginated cache"))
-                    break;
-                for (k = tree->n[k].next; k != NO_NODE; k = tree->n[k].next) {
+                for (; k != NO_NODE; k = tree->n[k].next) {
                     if (tree_is(tree, k, X(NS_TXT, "p")))
                         project(doc, tree, k, sub);
                     else if (tree_is(tree, k, X(NS_TXT, "index-title"))) {
