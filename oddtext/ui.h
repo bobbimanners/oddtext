@@ -152,6 +152,10 @@ enum {
     A_UPDATE_FIELDS,
     A_NUMBERED_CAPTION,
     A_CROSS_REFERENCE,
+    A_LIST_FIGURES,
+    A_LIST_TABLES,
+    A_PAGE_REFERENCE,
+    A_CAPTION_REFERENCE,
     A_COUNT
 };
 #include "appearance.h"

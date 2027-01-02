@@ -289,15 +289,13 @@ static int heading_level(XmlTree *tree,size_t i)
     return n>=1 && n<=10?(int)n:0;
 }
 
-static int ref_value(XmlTree *tree,size_t i,Buf *values,Buf *out)
+size_t fields_ref_target(XmlTree *tree,size_t i)
 {
     XmlNode *node=&tree->n[i];
-    const char *ref=xml_attr(node,T("ref-name")), *format=xml_attr(node,T("reference-format"));
+    const char *ref=xml_attr(node,T("ref-name"));
     size_t j,found=NO_NODE;
-    int seq=tree_is(tree,i,T("sequence-ref")), bookmark=tree_is(tree,i,T("bookmark-ref"));
-    if(!ref || !format) return 0;
-    if(seq && strcmp(format,"value")) return 0;
-    if(!seq && strcmp(format,"chapter")) return 0;
+    int seq=tree_is(tree,i,T("sequence-ref")),bookmark=tree_is(tree,i,T("bookmark-ref"));
+    if(!ref) return NO_NODE;
     for(j=0;j<tree->count;j++) {
         const char *name;
         if(seq ? !tree_is(tree,j,T("sequence")) :
@@ -305,12 +303,49 @@ static int ref_value(XmlTree *tree,size_t i,Buf *values,Buf *out)
             (!tree_is(tree,j,T("reference-mark")) && !tree_is(tree,j,T("reference-mark-start")))) continue;
         name=xml_attr(&tree->n[j],seq?T("ref-name"):T("name"));
         if(name && !strcmp(name,ref)) {
-            if(found!=NO_NODE) return 0;
+            if(found!=NO_NODE) return NO_NODE;
             found=j;
         }
     }
+    return found;
+}
+
+/* Conservative full-caption references to simple caption paragraphs. */
+static int caption_text(XmlTree *tree,size_t found,Buf *values,Buf *out)
+{
+    size_t p=tree->n[found].parent,j;
+    if(!tree_is(tree,p,T("p"))) return 0;
+    for(j=tree->n[p].first;j!=NO_NODE;j=tree->n[j].next) {
+        XmlNode *n=&tree->n[j];
+        if(j==found) {
+            if(values[j].n) add(out,values[j].s,values[j].n);
+            else if(!fields_cached(tree,j,out)) return 0;
+        } else if(n->kind==XN_TEXT && !n->truncated) str(out,n->value);
+        else if(tree_is(tree,j,T("s"))) {
+            const char *c=xml_attr(n,T("c"));
+            long spaces=c?strtol(c,NULL,10):1;
+            if(spaces<1 || spaces>4096) return 0;
+            while(spaces--) str(out," ");
+        } else if(tree_is(tree,j,T("bookmark"))) continue;
+        else return 0;
+        if(out->n>4096) return 0;
+    }
+    return 1;
+}
+
+static int ref_value(XmlTree *tree,size_t i,Buf *values,Buf *out)
+{
+    XmlNode *node=&tree->n[i];
+    const char *format=xml_attr(node,T("reference-format"));
+    size_t found;
+    int seq=tree_is(tree,i,T("sequence-ref"));
+    if(!format) return 0;
+    if(seq && strcmp(format,"value") && strcmp(format,"text")) return 0;
+    if(!seq && strcmp(format,"chapter")) return 0;
+    found=fields_ref_target(tree,i);
     /* Preserve unknown formats; supported dangling references remain visible. */
     if(found==NO_NODE) {str(out,"[Missing reference]");return 1;}
+    if(seq && !strcmp(format,"text")) return caption_text(tree,found,values,out);
     if(values[found].n) add(out,values[found].s,values[found].n);
     else if(seq) return fields_cached(tree,found,out);
     else return 0;
@@ -399,4 +434,36 @@ done:
     tree_free(&tree);
     if(!ok) err("Cannot safely refresh fields or counter declarations");
     return ok;
+}
+
+
+/* A caption is a visible paragraph carrying a sequence of the chosen
+ * category. Do not infer categories from typed labels or index caches. */
+int fields_caption(Doc *doc,Block *b,const char *category)
+{
+    size_t i;
+    if(b->hidden || b->invisible || b->heading || b->table!=NO_NODE ||
+        !doc->tree || b->node==NO_NODE ||
+        tree_ancestor(doc->tree,b->node,T("index-body"))!=NO_NODE) return 0;
+    for(i=0;i<b->n;i++) {
+        unsigned atom=path_atom(doc,b->g[i].path);
+        if(atom && doc->paths[atom].atom==ATOM_SEQUENCE) {
+            size_t node=doc_atom_node(doc,b,atom);
+            const char *name=node==NO_NODE?NULL:xml_attr(&doc->tree->n[node],T("name"));
+            if(name && !strcmp(name,category)) return 1;
+        }
+    }
+    return 0;
+}
+
+void fields_block_text(Doc *doc,Block *b,Buf *out)
+{
+    size_t i;
+    for(i=0;i<b->n;i++) {
+        unsigned atom=path_atom(doc,b->g[i].path);
+        uint32_t ch=b->g[i].ch;
+        if(atom && doc->paths[atom].atom==ATOM_BOOKMARK) continue;
+        if(ch<32) ch=' ';
+        utfput(out,ch);
+    }
 }

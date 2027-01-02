@@ -17,4 +17,7 @@ int fields_declare(const Buf *raw, const char *name, Buf *out);
 int fields_refresh(Doc *doc, const Buf *raw, Buf *out, int sequences_only);
 int fields_cached(XmlTree *tree, size_t node, Buf *out);
 int fields_value(Doc *doc, const char *tag, Buf *out);
+size_t fields_ref_target(XmlTree *tree,size_t node);
+int fields_caption(Doc *doc, Block *block, const char *category);
+void fields_block_text(Doc *doc, Block *block, Buf *out);
 #endif

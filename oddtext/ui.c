@@ -147,7 +147,11 @@ const Command commands[A_COUNT] = {
     C("insert-counter", "Counter field...", "", M_INSERT, 'v'),
     C("update-fields", "Update fields", "", M_EDIT, 'w'),
     C("numbered-caption", "Numbered caption...", "", M_INSERT, 'n'),
-    C("cross-reference", "Cross-reference...", "", M_INSERT, 'x')
+    C("cross-reference", "Cross-reference...", "", M_INSERT, 'x'),
+    C("list-figures", "List of figures / refresh", "", M_INSERT, 'y'),
+    C("list-tables", "List of tables / refresh", "", M_INSERT, 'z'),
+    C("page-reference", "Page reference...", "", M_INSERT, 'j'),
+    C("caption-reference", "Caption text reference...", "", M_INSERT, 'w')
 };
 typedef struct {
     int key;

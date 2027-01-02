@@ -28,6 +28,7 @@
 #define PS_TXT(tag) NS_TXT "|" tag
 #define PS_TABLE(tag) NS_TABLE "|" tag
 #define PS_PAGE_NUMBER 0x110000u
+#define PS_PAGE_COUNT 0x110001u
 
 typedef struct {
     Block block;
@@ -44,7 +45,7 @@ typedef struct {
     unsigned char code;
     PsStyle style;
     double width;
-    int hard, tab, space, note, leader;
+    int hard, tab, space, note, leader, page_ref;
 } PsChar;
 
 /* A projected note body and its current output placement. The note map
@@ -59,7 +60,7 @@ typedef struct {
 typedef struct {
     size_t first, end;
     int depth;
-    int *page_numbers;
+    int kind; /* 0 contents, 1 figures, 2 tables */
 } PsToc;
 
 typedef struct {
@@ -77,7 +78,9 @@ typedef struct {
     int *note_map, *page_notes;
     size_t page_note_count;
     double note_reserved;
-    PsToc *toc;
+    PsToc *indexes;
+    int index_count, total_pages;
+    int *page_numbers;
     int counting;
 } PsPage;
 
@@ -784,10 +787,18 @@ static void draw_line(PsPage *page, PsChar *character, size_t a, size_t z,
             continue;
         }
         s = character[i].style;
+        if(character[i].page_ref) {
+            font_select(page,s);
+            fprintf(page->out,"%.3f %.3f %.3f setrgbcolor\n%.3f %.3f moveto (",s.r,s.g,s.b,x,y+s.rise);
+            if(character[i].page_ref>0) fprintf(page->out,"%d",character[i].page_ref);
+            else fputs("?",page->out);
+            fputs(") show\n",page->out);
+            x+=character[i].width;i++;continue;
+        }
         j = i;
         run = 0;
         /* With justification, split at spaces so extra advances are explicit. */
-        while (j < z && !character[j].tab && same_style(character[j].style, s)) {
+        while (j < z && !character[j].tab && !character[j].page_ref && same_style(character[j].style, s)) {
             run += character[j].width;
             j++;
             if (extra && character[j - 1].space)
@@ -1080,7 +1091,19 @@ static void para_plan(Doc *doc, Block *block, PsPage *p, PsParagraph *para)
             doc->paths[atom].atom == ATOM_FIELD || doc->paths[atom].atom == ATOM_SEQUENCE)) {
             size_t node=doc_atom_node(doc,block,atom);
             Buf cached={0};
-            if (doc->paths[atom].atom != ATOM_BOOKMARK && node != NO_NODE &&
+            const char *format=node==NO_NODE?NULL:xml_attr(&doc->tree->n[node],PS_TXT("reference-format"));
+            if(format && !strcmp(format,"page") && doc->paths[atom].atom==ATOM_FIELD) {
+                size_t target=fields_ref_target(doc->tree,node);
+                PsChar ref=character('?',s,p);
+                while(target!=NO_NODE && doc->tree->n[target].block==NO_NODE)
+                    target=doc->tree->n[target].parent;
+                ref.page_ref=-1;
+                if(target!=NO_NODE && doc->tree->n[target].block<doc->n && p->page_numbers &&
+                    p->page_numbers[doc->tree->n[target].block])
+                    ref.page_ref=p->page_numbers[doc->tree->n[target].block];
+                ref.width=character('0',s,p).width*5;
+                para_char(para,ref);
+            } else if (doc->paths[atom].atom != ATOM_BOOKMARK && node != NO_NODE &&
                 fields_cached(doc->tree,node,&cached)) {
                 size_t at=0;
                 while(at<cached.n)
@@ -1235,9 +1258,9 @@ static size_t para_fit(const PsParagraph *para, size_t start, PsPage *page, doub
 static void para_paint_line(Block *block, PsPage *p, const PsParagraph *para, size_t i)
 {
     const PsLine *line = &para->line[i];
-    if (!i && block->heading && !p->region && p->counting && p->toc) {
+    if (!i && !p->region && p->counting && p->page_numbers) {
         prepare_line(p, para->c, line->a, line->z, line->height);
-        p->toc->page_numbers[block - p->doc->b] = p->pages;
+        p->page_numbers[block - p->doc->b] = p->pages;
     }
     if (!i && block->list != NO_NODE && block->list_first) {
         PsChar mark[32];
@@ -1658,6 +1681,10 @@ static void furniture_text(XmlTree *tree, size_t node, PsFurniture *furniture,
                 glyph.ch = ' ';
             glyph_insert(&furniture->block, furniture->block.n, &glyph, 1);
         }
+    } else if (tree_is(tree, node, PS_TXT("page-count"))) {
+        glyph.ch=PS_PAGE_COUNT;
+        glyph_insert(&furniture->block,furniture->block.n,&glyph,1);
+        if((value=xml_attr(n,PS_STY("num-format"))) && strcmp(value,"1")) page->warnings|=PS_WARN_FURNITURE;
     } else if (tree_is(tree, node, PS_TXT("page-number"))) {
         glyph.ch = PS_PAGE_NUMBER;
         glyph_insert(&furniture->block, furniture->block.n, &glyph, 1);
@@ -1731,11 +1758,11 @@ static void furniture_draw(PsPage *page, PsFurniture *furniture, int footer)
     region.font = -1;
     region.y = footer ? page->bottom - 8 : page->height - page->top + furniture->reserve;
     style = char_style(page->doc, &furniture->block, 0, &region);
-    snprintf(number, sizeof number, "%d", page->pages);
-    chars = xmalloc((furniture->block.n *(strlen(number) + 1) + 1) * sizeof *chars);
+    chars = xmalloc((furniture->block.n * 24 + 1) * sizeof *chars);
     for (i = 0; i < furniture->block.n; i++) {
         uint32_t ch = furniture->block.g[i].ch;
-        if (ch == PS_PAGE_NUMBER) {
+        if (ch == PS_PAGE_NUMBER || ch == PS_PAGE_COUNT) {
+            snprintf(number,sizeof number,"%d",ch==PS_PAGE_NUMBER?page->pages:page->total_pages);
             for (k = 0; number[k]; k++)
                 chars[j++] = character((unsigned char) number[k], style, &region);
         } else
@@ -2382,19 +2409,22 @@ static int picture(Doc *doc, Block *block, PsPage *page, double *first_need)
 
 /* Only Oddtext's native, deliberately unpaginated index cache is
  * replaced at print time. Foreign indexes are preserved as imported. */
-static int toc_find(Doc *doc, PsToc *toc)
+static int toc_find(Doc *doc, PsToc *toc,int kind)
 {
     XmlTree *tree = doc->tree;
     size_t i, j, u, idx = NO_NODE;
+    const char *tag=kind==1?PS_TXT("illustration-index"):kind==2?PS_TXT("table-index"):PS_TXT("table-of-content");
+    const char *name_expected=kind==1?"Oddtext Figures":kind==2?"Oddtext Tables":"Oddtext Contents";
+    toc->kind=kind;
     if (!tree)
         return 0;
     toc->depth = 10;
     toc->first = NO_NODE;
     for (i = 0; i < tree->count; i++)
-        if (tree_is(tree, i, PS_TXT("table-of-content"))) {
+        if (tree_is(tree, i, tag)) {
             const char *name = xml_attr(&tree->n[i], PS_TXT("name"));
             int depth = 10;
-            if (!name || strcmp(name, "Oddtext Contents"))
+            if (!name || strcmp(name, name_expected))
                 continue;
             for (j = tree->n[i].first; j != NO_NODE; j = tree->n[j].next) {
                 if (tree_is(tree, j, PS_TXT("table-of-content-source"))) {
@@ -2417,7 +2447,7 @@ static int toc_find(Doc *doc, PsToc *toc)
     if (idx == NO_NODE)
         return 0;
     for (i = 0; i < doc->n; i++) {
-        if (tree_ancestor(tree, doc->b[i].node, PS_TXT("table-of-content")) == idx) {
+        if (tree_ancestor(tree, doc->b[i].node, tag) == idx) {
             if (toc->first == NO_NODE)
                 toc->first = i;
             toc->end = i + 1;
@@ -2426,8 +2456,7 @@ static int toc_find(Doc *doc, PsToc *toc)
     }
     if (toc->first == NO_NODE)
         return 0;
-    toc->page_numbers = calloc(doc->n, sizeof *toc->page_numbers);
-    return toc->page_numbers != NULL;
+    return 1;
 }
 
 static int toc_heading(Block *b, int depth)
@@ -2438,12 +2467,11 @@ static int toc_heading(Block *b, int depth)
 
 /* Use a constant-width page-number reserve on BOTH passes: the output
  * cannot repaginate when a one-digit number becomes a two-digit number. */
-static void toc_draw(Doc *doc, PsPage *page)
+static void toc_draw(Doc *doc, PsPage *page,PsToc *toc)
 {
-    PsToc *toc = page->toc;
     PsStyle base = char_style(doc, &doc->b[toc->first], 0, page), title;
-    PsChar head[8], *c;
-    const char *label = "Contents";
+    PsChar head[32], *c;
+    const char *label = toc->kind==1?"List of Figures":toc->kind==2?"List of Tables":"Contents";
     size_t i, j, a, z, n, k, last;
     double left, right = page->width - page->right, w, reserve, nw, limit;
     char number[24];
@@ -2462,9 +2490,9 @@ static void toc_draw(Doc *doc, PsPage *page)
     reserve = character('0', base, page).width*10 + 8;
     for (i = 0; i < doc->n; i++) {
         Block *b = &doc->b[i];
-        if (!toc_heading(b, toc->depth))
+        if (toc->kind ? !fields_caption(doc,b,toc->kind==1?"Figure":"Table") : !toc_heading(b,toc->depth))
             continue;
-        left = page->left + (b->heading - 1)*12;
+        left = page->left + (toc->kind?0:(b->heading - 1)*12);
         if (right - left < reserve + 36)
             left = page->left;
         limit = right - left - reserve;
@@ -2480,6 +2508,8 @@ static void toc_draw(Doc *doc, PsPage *page)
         }
         for (k = 0; k < b->n; k++) {
             uint32_t ch = b->g[k].ch;
+            unsigned atom=path_atom(doc,b->g[k].path);
+            if(atom && doc->paths[atom].atom==ATOM_BOOKMARK) continue;
             c[n++] = character(ch < 32 ? ' ' : ch, base, page);
         }
         while (n > 1 && c[n - 1].code == ' ')
@@ -2507,8 +2537,8 @@ static void toc_draw(Doc *doc, PsPage *page)
             w = 0;
             for (j = a; j < z; j++)
                 w += c[j].width;
-            if (toc->page_numbers[i])
-                snprintf(number, sizeof number, "%d", toc->page_numbers[i]);
+            if (page->page_numbers[i])
+                snprintf(number, sizeof number, "%d", page->page_numbers[i]);
             else
                 strcpy(number, "?");
             nw = 0;
@@ -2535,9 +2565,12 @@ static void print_body(Doc *doc, PsPage *page)
     size_t i;
     for (i = 0; i < doc->n; i++) {
         Block *block = &doc->b[i];
-        if (page->toc && i == page->toc->first) {
-            toc_draw(doc, page);
-            i = page->toc->end - 1;
+        int index;
+        for(index=0;index<page->index_count;index++)
+            if(i==page->indexes[index].first) break;
+        if(index<page->index_count) {
+            toc_draw(doc,page,&page->indexes[index]);
+            i=page->indexes[index].end-1;
             continue;
         }
         if (block->table == NO_NODE && (block->hidden || block->invisible))
@@ -2558,6 +2591,7 @@ static void print_body(Doc *doc, PsPage *page)
             }
         } else if (!picture(doc, block, page, NULL))
             paragraph(doc, block, page);
+        else if(page->counting && page->page_numbers) page->page_numbers[i]=page->pages;
         if (ferror(page->out))
             break;
     }
@@ -2584,7 +2618,8 @@ static void free_page(PsPage *page)
 int doc_postscript(Doc *doc, FILE *out, unsigned *warnings)
 {
     PsPage page;
-    PsToc toc = {0};
+    PsToc indexes[3];
+    int index_count=0,kind,need_count=0;
     UiConfig config;
     size_t i;
     int j;
@@ -2605,12 +2640,26 @@ int doc_postscript(Doc *doc, FILE *out, unsigned *warnings)
             break;
         }
     }
-    if (toc_find(doc, &toc)) {
+    memset(indexes,0,sizeof indexes);
+    for(kind=0;kind<3;kind++) if(toc_find(doc,&indexes[index_count],kind)) index_count++;
+    page.indexes=indexes;page.index_count=index_count;
+    for(i=0;i<page.header.block.n;i++) if(page.header.block.g[i].ch==PS_PAGE_COUNT) need_count=1;
+    for(i=0;i<page.footer.block.n;i++) if(page.footer.block.g[i].ch==PS_PAGE_COUNT) need_count=1;
+    if(doc->tree) for(i=0;i<doc->tree->count;i++) {
+        XmlNode *n=&doc->tree->n[i];
+        const char *format=xml_attr(n,PS_TXT("reference-format"));
+        if(format && !strcmp(format,"page") &&
+            (tree_is(doc->tree,i,PS_TXT("sequence-ref")) || tree_is(doc->tree,i,PS_TXT("bookmark-ref")) ||
+            tree_is(doc->tree,i,PS_TXT("reference-ref")))) {need_count=1;break;}
+    }
+    if (index_count || need_count) {
         PsPage counting = {0};
         FILE *sink = fopen("/dev/null", "w");
-        if (!sink) {
+        page.page_numbers=calloc(doc->n?doc->n:1,sizeof *page.page_numbers);
+        if (!sink || !page.page_numbers) {
+            if(sink) fclose(sink);
             free_page(&page);
-            free(toc.page_numbers);
+            free(page.page_numbers);
             err("Cannot open pagination sink");
             return 0;
         }
@@ -2619,13 +2668,13 @@ int doc_postscript(Doc *doc, FILE *out, unsigned *warnings)
         counting.config = &config;
         counting.language_level = page.language_level;
         counting.counting = 1;
-        counting.toc = &toc;
+        counting.indexes=indexes;counting.index_count=index_count;counting.page_numbers=page.page_numbers;
         geometry(doc, &counting);
         collect_notes(doc, &counting);
         print_body(doc, &counting);
+        page.total_pages=counting.pages;
         free_page(&counting);
         fclose(sink);
-        page.toc = &toc;
     }
     fputs("%!PS-Adobe-3.0\n%%Creator: Oddtext\n%%Pages: (atend)\n", out);
     fprintf(out, "%%%%LanguageLevel: %d\n", page.language_level);
@@ -2646,7 +2695,7 @@ int doc_postscript(Doc *doc, FILE *out, unsigned *warnings)
     print_body(doc, &page);
     fprintf(out, "%%%%Trailer\n%%%%Pages: %d\n%%%%EOF\n", page.pages);
     free_page(&page);
-    free(toc.page_numbers);
+    free(page.page_numbers);
     if (warnings)
         *warnings = page.warnings;
     if (fflush(out) == EOF || ferror(out)) {

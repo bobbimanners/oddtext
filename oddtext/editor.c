@@ -6242,7 +6242,7 @@ static void note_text(Buf *out, const char *text)
 
 /* Read the plain one-paragraph header/footer subset. Rich content, other fields,
  * multiple paragraphs and foreign attributes must remain in the document. */
-static int running_text(XmlTree *tree, size_t node, Buf *before, Buf *after, size_t *number)
+static int running_text(XmlTree *tree, size_t node, Buf *before, Buf *after, size_t *number, size_t *total)
 {
     size_t p, i;
     Buf *out = before;
@@ -6273,7 +6273,7 @@ static int running_text(XmlTree *tree, size_t node, Buf *before, Buf *after, siz
             }
             while (count--)
                 str(out, " ");
-        } else if (tree_is(tree, i, NS_TXT "|page-number") && *number == NO_NODE) {
+        } else if (tree_is(tree, i, NS_TXT "|page-number") && *number == NO_NODE && *total==NO_NODE) {
             size_t k;
             for (k = 0; k < n->na; k++) {
                 const char *key = n->a[k].name, *v = n->a[k].value;
@@ -6289,6 +6289,18 @@ static int running_text(XmlTree *tree, size_t node, Buf *before, Buf *after, siz
                     return 0;
             *number = i;
             out = after;
+        } else if(tree_is(tree,i,NS_TXT "|page-count") && *total==NO_NODE) {
+            size_t k;
+            if(n->na && (n->na!=1 || !xml_attr(n,NS_STY "|num-format") ||
+                strcmp(xml_attr(n,NS_STY "|num-format"),"1"))) return 0;
+            for(k=n->first;k!=NO_NODE;k=tree->n[k].next)
+                if(tree->n[k].kind!=XN_TEXT || tree->n[k].truncated ||
+                    strspn(tree->n[k].value,"0123456789")!=strlen(tree->n[k].value)) return 0;
+            if(*number!=NO_NODE) {
+                if(!after->s || strcmp(after->s," of ")) return 0;
+                free(after->s);memset(after,0,sizeof *after);
+            }
+            *total=i;out=after;
         } else
             return 0;
         if (out->n > 4096)
@@ -6298,15 +6310,21 @@ static int running_text(XmlTree *tree, size_t node, Buf *before, Buf *after, siz
 }
 
 /* Keep an imported supported field verbatim when its surroundings change. */
-static void running_emit(Buf *out, XmlTree *tree, size_t number,
+static void running_emit(Buf *out, XmlTree *tree, size_t number,size_t total,
     const char *before, const char *after, int numbered)
 {
     note_text(out, before);
-    if (numbered) {
+    if (numbered==1 || numbered==3) {
         if (number != NO_NODE)
             add(out, tree->raw[1] + tree->n[number].start, tree->n[number].end - tree->n[number].start);
         else
             str(out, "<text:page-number xmlns:text=\"" NS_TXT "\" text:select-page=\"current\">1</text:page-number>");
+    }
+    if(numbered==3) note_text(out," of ");
+    if(numbered==2 || numbered==3) {
+        if(total!=NO_NODE)
+            add(out,tree->raw[1]+tree->n[total].start,tree->n[total].end-tree->n[total].start);
+        else str(out,"<text:page-count xmlns:text=\"" NS_TXT "\">1</text:page-count>");
     }
     note_text(out, after);
 }
@@ -6322,8 +6340,8 @@ static void running_edit(Editor *editor, int footer)
     const char *key = footer ? NS_STY "|footer" : NS_STY "|header";
     const char *tag = footer ? "footer" : "header", *name;
     char *choice = NULL, *value = NULL, *after = NULL;
-    size_t number = NO_NODE;
-    int numbered = 0, present;
+    size_t number = NO_NODE,total=NO_NODE;
+    int numbered = 0, present,old_mode;
     if (editor->d->tracked)
         return;
     if (!package_member(editor->d, "styles.xml", &raw) || !tree_parse(&tree, 1, "styles.xml", raw.s, raw.n) ||
@@ -6390,25 +6408,26 @@ static void running_edit(Editor *editor, int footer)
                 goto unsupported;
             node = i;
         }
-    if (node != NO_NODE && !running_text(&tree, node, &old, &old_after, &number))
+    if (node != NO_NODE && !running_text(&tree,node,&old,&old_after,&number,&total))
         goto unsupported;
+    old_mode=(number!=NO_NODE)+(total!=NO_NODE?2:0);
     {
         FormField field[3];
-        static const char *const numbers[] = {"None", "Current page"};
+        static const char *const numbers[] = {"None", "Current page","Total pages","Page X of Y"};
         Buf description = {0};
         const char *mastername = xml_attr(&tree.n[master], NS_STY "|name");
         fmt(&description, "Master page: %s (shared across its pages)", mastername ? mastername : "(unnamed)");
         form_init(&field[0], footer ? "Footer text" : "Header text", old.s ? old.s : "",
             "Text before the page number (or the entire ordinary header/footer).");
-        form_init(&field[1], "Page number", numbers[number != NO_NODE],
+        form_init(&field[1], "Page number", numbers[old_mode],
             "Left / Right or F4: insert a live decimal page number.");
-        form_choices(&field[1], numbers, 2, number != NO_NODE);
+        form_choices(&field[1], numbers, 4, old_mode);
         form_init(&field[2], "Text after number", old_after.s ? old_after.s : "",
             "Optional suffix. Leave all text blank and choose None to remove.");
         if (form_run(editor, footer ? " Page footer " : " Page header ", field, 3, description.s, NULL, NULL,
                 NULL)) {
             value = xs(field[0].value.s);
-            numbered = !strcmp(field[1].value.s, numbers[1]);
+            numbered = field[1].choice;
             after = xs(field[2].value.s);
         }
         form_free(field, 3);
@@ -6423,19 +6442,19 @@ static void running_edit(Editor *editor, int footer)
                     footer ? NS_STY "|footer-first" : NS_STY "|header-first"))
                 goto unsupported;
     if (!strcmp(value, old.s ? old.s : "") && !strcmp(after, old_after.s ? old_after.s : "") &&
-        numbered == (number != NO_NODE) && (node == NO_NODE || present)) {
+        numbered == old_mode && (node == NO_NODE || present)) {
         message(editor, "Header/footer unchanged");
         goto done;
     }
     if (node != NO_NODE && present && (p = tree.n[node].first) != NO_NODE &&
         tree.n[p].close_start >= tree.n[p].open_end) {
-        running_emit(&rep, &tree, number, value, after, numbered);
+        running_emit(&rep,&tree,number,total,value,after,numbered);
         if (!tree_replace(&tree, 1, tree.n[p].open_end, tree.n[p].close_start, rep.s, rep.n, &xml))
             goto unsupported;
     } else {
         if (present) {
             fmt(&rep, "<style:%s xmlns:style=\"" NS_STY "\"><text:p xmlns:text=\"" NS_TXT "\">", tag);
-            running_emit(&rep, &tree, number, value, after, numbered);
+            running_emit(&rep,&tree,number,total,value,after,numbered);
             fmt(&rep, "</text:p></style:%s>", tag);
         }
         if (node != NO_NODE) {
@@ -6643,6 +6662,114 @@ done:
         free(old[i].s);
     form_free(fields, 6);
     tree_free(&tree);
+}
+
+/* Native caption indexes: the source identifies a sequence category;
+ * Oddtext owns only its marked, simple unpaginated cache. */
+static void caption_index(Editor *editor,int tables)
+{
+    const char *tag=tables?"table-index":"illustration-index";
+    const char *name=tables?"Oddtext Tables":"Oddtext Figures";
+    const char *title=tables?"List of Tables":"List of Figures";
+    const char *category=tables?"Table":"Figure";
+    char key[128],sourcekey[128];
+    XmlTree tree={0};
+    Buf body={0},index={0},xml={0};
+    size_t i,j,node,existing=NO_NODE,cache=NO_NODE,source=NO_NODE,count=0,
+        target=editor->pos.b;
+    const char *style=NULL;
+    if(editor->d->tracked || !current_tree(editor,&tree)) return;
+    snprintf(key,sizeof key,NS_TXT "|%s",tag);
+    snprintf(sourcekey,sizeof sourcekey,NS_TXT "|%s-source",tag);
+    node=tree_block_node(&tree,target);
+    for(i=0;i<tree.count;i++) if(tree_is(&tree,i,key)) {
+        const char *n=xml_attr(&tree.n[i],NS_TXT "|name");
+        if(n && !strcmp(n,name)) {
+            if(existing!=NO_NODE) goto unsafe;
+            existing=i;
+        }
+    }
+    if(existing!=NO_NODE) {
+        if(!tree_is(&tree,tree.n[existing].parent,NS_OFF "|text")) goto unsafe;
+        for(i=tree.n[existing].first;i!=NO_NODE;i=tree.n[i].next) {
+            if(tree_is(&tree,i,NS_TXT "|index-body") && cache==NO_NODE) cache=i;
+            else if(tree_is(&tree,i,sourcekey) && source==NO_NODE) source=i;
+            else if(tree.n[i].kind!=XN_TEXT) goto unsafe;
+        }
+        if(cache==NO_NODE || source==NO_NODE || tree.n[cache].na ||
+            tree.n[cache].close_start<tree.n[cache].open_end) goto unsafe;
+        {
+            const char *cat=xml_attr(&tree.n[source],NS_TXT "|caption-sequence-name");
+            if(!cat || strcmp(cat,category)) goto unsafe;
+        }
+        i=tree.n[cache].first;
+        if(i==NO_NODE || tree.n[i].kind!=XN_COMMENT ||
+            strcmp(tree.n[i].value,"Oddtext unpaginated cache")) goto unsafe;
+        for(j=i+1;j<tree.count && tree.n[j].start<tree.n[cache].close_start;j++) {
+            XmlNode *n=&tree.n[j];
+            if(n->part!=0) goto unsafe;
+            if(n->kind==XN_TEXT) continue;
+            if(tree_is(&tree,j,NS_TXT "|p") && !n->na) continue;
+            if(tree_is(&tree,j,NS_TXT "|s") && n->na==1 &&
+                xml_attr(n,NS_TXT "|c") && n->first==NO_NODE) continue;
+            if(tree_is(&tree,j,NS_TXT "|index-title") && n->na==1 &&
+                xml_attr(n,NS_TXT "|name") && !strcmp(xml_attr(n,NS_TXT "|name"),name)) continue;
+            goto unsafe;
+        }
+    } else if(node==NO_NODE || !tree_is(&tree,tree.n[node].parent,NS_OFF "|text") ||
+        editor->d->b[target].ro) goto unsafe;
+    fmt(&body,"<!--Oddtext unpaginated cache--><text:index-title xmlns:text=\"" NS_TXT "\" text:name=\"%s\"><text:p>%s</text:p></text:index-title>",name,title);
+    for(i=0;i<editor->d->n;i++) {
+        Block *b=&editor->d->b[i];
+        Buf text={0};
+        if(!fields_caption(editor->d,b,category)) continue;
+        fields_block_text(editor->d,b,&text);
+        if(text.n) {
+            str(&body,"<text:p xmlns:text=\"" NS_TXT "\">");
+            note_text(&body,text.s);
+            str(&body,"</text:p>");count++;
+        }
+        free(text.s);
+    }
+    if(existing!=NO_NODE) {
+        size_t a=tree.n[cache].open_end,z=tree.n[cache].close_start;
+        if(z-a==body.n && !memcmp(tree.raw[0]+a,body.s,body.n)) {
+            message(editor,"%s already current",title);goto done;
+        }
+        if(!tree_replace(&tree,0,a,z,body.s,body.n,&xml)) goto unsafe;
+    } else {
+        for(i=0;i<editor->d->ns;i++) {
+            Style *s=&editor->d->styles[i];
+            if(s->part==1 && !s->automatic && !strcmp(s->family,"paragraph") &&
+                *s->name && style_in_source(editor->d,s)) {
+                style=s->name;
+                if(!strcmp(style,"Standard") || !strcmp(style,"Body")) break;
+            }
+        }
+        fmt(&index,"<text:%s xmlns:text=\"" NS_TXT "\" xmlns:style=\"" NS_STY
+            "\" text:name=\"%s\" text:protected=\"true\"><text:%s-source text:caption-sequence-name=\"%s\" "
+            "text:caption-sequence-format=\"text\" text:use-caption=\"true\">",tag,name,tag,category);
+        str(&index,"<text:index-title-template");
+        if(style) {str(&index," text:style-name=\"");escxml(&index,style);str(&index,"\"");}
+        fmt(&index,">%s</text:index-title-template>",title);
+        if(style) {
+            fmt(&index,"<text:%s-entry-template text:style-name=\"",tag);
+            escxml(&index,style);
+            fmt(&index,"\"><text:index-entry-text/><text:index-entry-tab-stop style:type=\"right\" style:leader-char=\".\"/><text:index-entry-page-number/></text:%s-entry-template>",tag);
+        }
+        fmt(&index,"</text:%s-source><text:index-body>",tag);
+        add(&index,body.s,body.n);
+        fmt(&index,"</text:index-body></text:%s>",tag);
+        if(!tree_replace(&tree,0,tree.n[node].start,tree.n[node].start,index.s,index.n,&xml)) goto unsafe;
+    }
+    if(commit_structure(editor,&xml,0,existing!=NO_NODE?target:target+count+1))
+        message(editor,"%s %s: %lu captions; page numbers in renderer",title,
+            existing!=NO_NODE?"refreshed":"inserted",(unsigned long)count);
+    goto done;
+unsafe:
+    message(editor,"Cannot safely insert or refresh %s",title);
+done:
+    free(body.s);free(index.s);free(xml.s);tree_free(&tree);
 }
 
 /* Insert a native ODF index with a cached, unpaginated heading list.
@@ -7584,7 +7711,7 @@ done:
     free(choice);free(name);free(caption);free(raw.s);tree_free(&tree);
 }
 
-static void cross_reference(Editor *editor)
+static void cross_reference(Editor *editor,int mode)
 {
     XmlTree tree={0};
     size_t nodes[256],count=0,i;
@@ -7596,6 +7723,7 @@ static void cross_reference(Editor *editor)
     for(i=0;i<tree.count && count<256;i++) {
         const char *name,*category;
         int seq=tree_is(&tree,i,NS_TXT "|sequence");
+        if(mode==2 && !seq) continue;
         if(!seq && !tree_is(&tree,i,NS_TXT "|bookmark") &&
             !tree_is(&tree,i,NS_TXT "|bookmark-start") &&
             !tree_is(&tree,i,NS_TXT "|reference-mark") &&
@@ -7614,8 +7742,8 @@ static void cross_reference(Editor *editor)
         choices[count]=rows[count].s;nodes[count++]=i;
     }
     if(!count) {message(editor,"No numbered captions or named anchors");goto done;}
-    choice=value_pick(editor," Insert cross-reference ",NULL,choices,count,NULL,
-        "Caption number or chapter number at a bookmark/named anchor.");
+    choice=value_pick(editor,mode==1?" Insert page reference ":mode==2?" Insert caption text reference ":" Insert cross-reference ",NULL,choices,count,NULL,
+        mode==1?"Page number resolved by print pagination.":mode==2?"Full text of a simple caption paragraph.":"Caption number or chapter number at a bookmark/named anchor.");
     if(!choice) goto done;
     for(i=0;i<count && strcmp(choice,choices[i]);i++) ;
     if(i<count) {
@@ -7626,9 +7754,9 @@ static void cross_reference(Editor *editor)
             (tree_is(&tree,node,NS_TXT "|bookmark") || tree_is(&tree,node,NS_TXT "|bookmark-start"))?
             "bookmark-ref":"reference-ref";
         if(seq) fields_cached(&tree,node,&value);
-        fmt(&raw,"<text:%s xmlns:text=\"" NS_TXT "\" text:reference-format=\"%s\" text:ref-name=\"",tag,seq?"value":"chapter");
+        fmt(&raw,"<text:%s xmlns:text=\"" NS_TXT "\" text:reference-format=\"%s\" text:ref-name=\"",tag,mode==1?"page":mode==2?"text":seq?"value":"chapter");
         escxml(&raw,name);str(&raw,"\">");
-        escxml(&raw,value.n?value.s:"?");
+        escxml(&raw,mode?"?":value.n?value.s:"?");
         fmt(&raw,"</text:%s>",tag);
         if(author_atom(editor,&raw,ATOM_FIELD,NULL)) message(editor,"Cross-reference inserted");
     }
@@ -8682,6 +8810,8 @@ static int available(Editor *editor, int a)
     case A_DOCUMENT_NUMBERING:
     case A_COUNTER_MANAGER:
     case A_NUMBERED_CAPTION:
+    case A_PAGE_REFERENCE:
+    case A_CAPTION_REFERENCE:
     case A_CROSS_REFERENCE:
     case A_INSERT_COUNTER:
     case A_INSERT_FIELD:
@@ -8691,6 +8821,8 @@ static int available(Editor *editor, int a)
     case A_FOOTER:
     case A_PAGE_SETUP:
     case A_METADATA:
+    case A_LIST_FIGURES:
+    case A_LIST_TABLES:
     case A_TOC:
         return !editor->d->tracked;
     case A_SECTION:
@@ -9641,6 +9773,7 @@ static void help(Editor *e)
         "Format > Font family (F) and Font size (Z) pick common values or allow a custom entry. They affect marked text or subsequent typing, like Bold, Italic, Underline and Strikethrough. Superscript (R) and Subscript (T) set text position; status flags show it on a terminal.",
         "The terminal cannot display actual fonts or sizes; use Reveal Codes or Print preview to inspect them. A font need not be installed to name it in ODT.",
         "Format > Document numbering (O): legal-numbering preset or edit each heading level independently. Format > Named counters (Q) manages separate document-wide sequence definitions; Insert > Counter field (V) inserts a native increment.",
+        "Insert > List of figures (Y) and List of tables (Z) create or refresh native indexes. Page reference (J) resolves in print; Caption text reference (W) inserts the full simple caption. Header/footer supports Page X of Y.",
         "Insert > Numbered caption (N) adds a native sequence caption; Cross-reference (X) refers to its number or the chapter of a named anchor. Named counters lets you configure chapter reset level and separator.",
         "Insert > Bookmark (K) creates a point anchor; invoke on its marker to remove an unreferenced bookmark. View > Bookmarks (B) jumps to anchors. Insert > Document field (D) inserts metadata, filename, date/time or word count; Edit > Update fields (W) refreshes simple field caches.",
         "Insert > Special character (R) lists common symbols. C accepts a hexadecimal Unicode code point, e.g. U+03C0 for pi. PostScript supports common Greek and mathematical symbols.",
@@ -10758,6 +10891,12 @@ static int execute(Editor *editor, int a)
     case A_METADATA:
         metadata_edit(editor);
         break;
+    case A_LIST_FIGURES:
+        caption_index(editor,0);
+        break;
+    case A_LIST_TABLES:
+        caption_index(editor,1);
+        break;
     case A_TOC:
         toc_insert(editor);
         break;
@@ -10782,8 +10921,14 @@ static int execute(Editor *editor, int a)
     case A_NUMBERED_CAPTION:
         numbered_caption(editor);
         break;
+    case A_PAGE_REFERENCE:
+        cross_reference(editor,1);
+        break;
+    case A_CAPTION_REFERENCE:
+        cross_reference(editor,2);
+        break;
     case A_CROSS_REFERENCE:
-        cross_reference(editor);
+        cross_reference(editor,0);
         break;
     case A_UPDATE_FIELDS:
         update_fields(editor);

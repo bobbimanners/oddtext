@@ -3887,6 +3887,66 @@ class Oddtext(unittest.TestCase):
         self.assertEqual(root.find(".//text:sequence-ref",NS).text,"2-1")
         quit_editor(ch)
 
+    def test_phase3_caption_indexes_and_print_page_numbers(self):
+        prefix=CONTENT.split("<office:text>")[0]+"<office:text>"
+        decl='<text:sequence-decls>'+''.join(f'<text:sequence-decl text:name="{cat}" text:display-outline-level="0"/>' for cat in ("Figure","Table"))+'</text:sequence-decls>'
+        def caption(cat,ident,description):
+            return (f'<text:p>{cat} <text:sequence xmlns:ooow="http://openoffice.org/2004/writer" '
+                    f'text:name="{cat}" text:ref-name="{ident}" style:num-format="1" '
+                    f'text:formula="ooow:{cat}+1">1</text:sequence>: {description}</text:p>')
+        content=prefix+decl+'<text:p>Intro</text:p><text:h text:outline-level="1">Chapter</text:h>'+caption("Figure","fig","Diagram")+'<text:p>Filler</text:p>'*90+caption("Table","tab","Results")+'</office:text></office:body></office:document-content>'
+        fixture(self.p,content)
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send('\x1bny');ch.expect('List of Figures inserted: 1 captions')
+        ch.send('\x1bnz');ch.expect('List of Tables inserted: 1 captions')
+        ch.send('\x1bnc');ch.expect('Contents depth');ch.send('\r');ch.expect('Contents inserted: 1 headings')
+        save(ch);quit_editor(ch)
+        root=ET.fromstring(xml(self.p))
+        self.assertIsNotNone(root.find('.//text:illustration-index/text:illustration-index-source',NS))
+        self.assertIsNotNone(root.find('.//text:table-index/text:table-index-source',NS))
+        ps=subprocess.check_output([EXE,'--postscript',str(self.p)])
+        self.assertIn(b'(List of Figures) show',ps)
+        self.assertIn(b'(List of Tables) show',ps)
+        self.assertIn(b'(Contents) show',ps)
+        import re
+        self.assertRegex(ps,re.compile(rb'\(Table 1: Results\) show.*?\([.]+\) show.*?\([2-9]\) show',re.S))
+
+    def test_phase3_page_count_footer(self):
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send('First\rSecond');ch.send('\x1bng');ch.expect('Page break before paragraph')
+        ch.send('\x1bno');ch.expect('Footer text')
+        ch.send('Page \t'+'\x1b[C'*3+'\r');ch.expect('Footer updated');save(ch)
+        with zipfile.ZipFile(self.p) as z:
+            root=ET.fromstring(z.read('styles.xml'))
+        self.assertIsNotNone(root.find('.//text:page-number',NS))
+        self.assertIsNotNone(root.find('.//text:page-count',NS))
+        ps=subprocess.check_output([EXE,'--postscript',str(self.p)])
+        self.assertIn(b'(Page 1 of 2) show',ps)
+        self.assertIn(b'(Page 2 of 2) show',ps)
+        ch.send('\x1bno');ch.expect('Footer text');ch.send('\r');ch.expect('Header/footer unchanged')
+        quit_editor(ch)
+
+    def test_phase3_native_page_and_caption_text_references(self):
+        prefix=CONTENT.split("<office:text>")[0]+"<office:text>"
+        decl='<text:sequence-decls><text:sequence-decl text:name="Figure" text:display-outline-level="0"/></text:sequence-decls>'
+        caption='<text:p>Figure <text:sequence xmlns:ooow="http://openoffice.org/2004/writer" text:name="Figure" text:ref-name="fig" style:num-format="1" text:formula="ooow:Figure+1">1</text:sequence>: Diagram</text:p>'
+        fixture(self.p,prefix+decl+'<text:p>See </text:p>'+'<text:p>Filler</text:p>'*90+caption+'</office:text></office:body></office:document-content>')
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send('\x1b[F');ch.send('\x1bnj');ch.expect('Insert page reference')
+        ch.send('\r');ch.expect('Cross-reference inserted')
+        ch.send('\x1b[F');ch.send('\x1bnw');ch.expect('Insert caption text reference')
+        ch.send('\r');ch.expect('Cross-reference inserted')
+        save(ch);quit_editor(ch)
+        root=ET.fromstring(xml(self.p))
+        refs=root.findall('.//text:sequence-ref',NS)
+        self.assertEqual([x.get(f'{{{TXT}}}reference-format') for x in refs],['page','text'])
+        self.assertEqual(refs[1].text,'Figure 1: Diagram')
+        ps=subprocess.check_output([EXE,'--postscript',str(self.p)])
+        import re
+        pages=re.split(rb'%%Page: (\d+) \d+\n',ps)
+        target=int(pages[-2])
+        self.assertRegex(pages[2],re.compile(rb'\(See *\) show.*?\('+str(target).encode()+rb'\) show',re.S))
+
     def test_unsupported_inline_preserved(self):
         content = CONTENT.replace("Hello ", "<text:variable-get text:name='unsupported'>value</text:variable-get>Hello ")
         fixture(self.p, content)

@@ -626,7 +626,9 @@ static void project(Doc *doc, XmlTree *tree, size_t i, Block context)
     }
     /* Our cached contents are visible as protected paragraphs. Other
      * applications' indexes remain opaque: their layout may be complex. */
-    if (tree_is(tree, i, X(NS_TXT, "table-of-content")) && eq(get(n, X(NS_TXT, "name")), "Oddtext Contents")) {
+    if ((tree_is(tree, i, X(NS_TXT, "table-of-content")) && eq(get(n, X(NS_TXT, "name")), "Oddtext Contents")) ||
+        (tree_is(tree, i, X(NS_TXT, "illustration-index")) && eq(get(n, X(NS_TXT, "name")), "Oddtext Figures")) ||
+        (tree_is(tree, i, X(NS_TXT, "table-index")) && eq(get(n, X(NS_TXT, "name")), "Oddtext Tables"))) {
         for (j = n->first; j != NO_NODE; j = tree->n[j].next)
             if (tree_is(tree, j, X(NS_TXT, "index-body"))) {
                 size_t k = tree->n[j].first, before = doc->n;

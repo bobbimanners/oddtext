@@ -1341,3 +1341,7 @@ On Linux virtual consoles, Shift-arrow may be indistinguishable from an ordinary
 - Phase 2: native numbered caption fields, chapter-relative sequence
   declarations, and number cross-references to sequences or named anchors.
   Existing unnumbered image captions remain supported.
+
+- Phase 3: native figure/table indexes with protected refreshable caches,
+  live paginated contents and caption indexes in PS/PDF, caption-text
+  references, page references and total-page header/footer fields.
