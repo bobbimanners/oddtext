@@ -43,6 +43,18 @@ class Oddsheet(unittest.TestCase):
     def xml(self):
         with zipfile.ZipFile(self.file) as z:
             return z.read('content.xml')
+    def test_named_database_ranges(self):
+        self.run_sheet('--set','A1','Header','--set','B3','Value',
+                       '--define-database','Tasks','A1:B3','header','--save')
+        root = ET.fromstring(self.xml())
+        db = root.find('.//table:database-range', NS)
+        self.assertEqual(db.get('{'+TAB+'}name'), 'Tasks')
+        self.assertEqual(db.get('{'+TAB+'}contains-header'), 'true')
+        self.assertTrue(db.get('{'+TAB+'}target-range-address').endswith('.B3'))
+        self.run_sheet('--define-database','Tasks','A1:A2','header',ok=False)
+        self.run_sheet('--define-database','Other','C1:D2','noheader','--save')
+        self.assertEqual(len(ET.fromstring(self.xml()).findall('.//table:database-range', NS)), 2)
+
     def test_pl9_appearance_and_sister_app_consistency(self):
         import pexpect
         rc=pathlib.Path(self.temp.name)/'appearance.rc'

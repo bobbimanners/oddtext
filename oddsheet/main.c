@@ -2795,6 +2795,8 @@ typedef struct {
 #define K_CLEAR_RANGE 4085
 #define K_FILTER_VALUES 4086
 #define K_NATIVE_REAPPLY 4087
+#define K_DATABASE_DEFINE 4096
+#define K_DATABASE_GOTO 4097
 #define K_RECALC 4093
 #define K_RECOVERY 4042
 static const Item file_items[] = {
@@ -2925,6 +2927,8 @@ static const Item view_items[] = {
     {"Clear native filter", K_NATIVE_CLEAR, 'a'},
     {"Filter by values...", K_FILTER_VALUES, 'v'},
     {"Reapply native filter", K_NATIVE_REAPPLY, 'r'},
+    {"Define database range...", K_DATABASE_DEFINE, 'd'},
+    {"Select database range...", K_DATABASE_GOTO, 'b'},
     {NULL, 0, 0}
 };
 static const Item sheet_items[] = {
@@ -4809,7 +4813,7 @@ static void replace_text(View *v, const char *needle)
 
 static void filter_range(View *v)
 {
-    int r0, c0, r1, c1, r, header = 1, match, cmp, shown = 0, n = 0, i, cols[8], kinds[8], numeric[8];
+    int r0, c0, r1, c1, r, header = 1, match, cmp, shown = 0, n = 0, i, cols[8], kinds[8], numeric[8], any = 0, hit;
     char target[8][EDIT_MAX], *end;
     double wanted[8], value;
     unsigned char *hidden;
@@ -4835,7 +4839,7 @@ static void filter_range(View *v)
         if (!prompt(v, "Compare with value: ", target[n], sizeof target[n])) return;
         n++;
         if (n == 8) break;
-        i = another_key(v, "Combine filter criteria (AND)");
+        i = another_key(v, "Filter criteria");
         if (i < 0) return;
         if (!i) break;
     }
@@ -4846,13 +4850,18 @@ static void filter_range(View *v)
         if (!numeric[i])
             numeric[i] = date_value(v->b, target[i], &wanted[i]);
     }
+    if (n > 1) {
+        static const char *const modes[] = {"All criteria (AND)", "Any criterion (OR)"};
+        any = choose_value(v, "Combine criteria", modes, 2, 0);
+        if (any < 0) return;
+    }
     header = choose_header(v, 1);
     if (header < 0) return;
     hidden = xmalloc((size_t)(r1 - r0 + 1));
     memset(hidden, 0, (size_t)(r1 - r0 + 1));
     for (r = r0 + header; r <= r1; r++) {
-        match = 1;
-        for (i = 0; i < n && match; i++) {
+        match = !any;
+        for (i = 0; i < n; i++) {
             int kind = kinds[i];
             cell = book_cell(v->b, v->sh, r, cols[i], NULL);
             type = cell_attr(v->b, cell, O("value-type"));
@@ -4861,16 +4870,18 @@ static void filter_range(View *v)
                         v->sh, r, cols[i], &value, 0) == E_OK)
                     cmp = value > wanted[i] ? 1 : value < wanted[i] ? -1 : 0;
                 else {
-                    match = 0;
-                    break;
+                    if (!any) { match = 0; break; }
+                    continue;
                 }
             } else {
                 cell_display(v->b, v->sh, r, cols[i], &text);
                 cmp = strcmp(text.s ? text.s : "", target[i]);
             }
-            match = kind == 0 ? cmp == 0 : kind == 1 ? cmp != 0 : kind == 2 ? cmp < 0 : kind == 3 ? cmp <= 0 : kind == 4 ? cmp > 0 : kind == 5 ? cmp >= 0 : strstr(text.s ? text.s : "", target[i]) != NULL;
+            hit = kind == 0 ? cmp == 0 : kind == 1 ? cmp != 0 : kind == 2 ? cmp < 0 : kind == 3 ? cmp <= 0 : kind == 4 ? cmp > 0 : kind == 5 ? cmp >= 0 : strstr(text.s ? text.s : "", target[i]) != NULL;
             free(text.s);
             memset(&text, 0, sizeof text);
+            if (any && hit) { match = 1; break; }
+            if (!any && !hit) { match = 0; break; }
         }
         hidden[r - r0] = !match;
         if (match)
@@ -5572,6 +5583,39 @@ static int positive(const char *s, int *n)
     return 1;
 }
 
+static void database_view(View *v, int define)
+{
+    int r0, c0, r1, c1, header;
+    char name[128] = "", a[32], z[32], area[80];
+    Snap snap;
+    if (filtered(v)) { strcpy(v->msg, "Clear filter first"); return; }
+    if (!prompt(v, "Database range name: ", name, sizeof name)) return;
+    if (!define) {
+        if (!book_database_get(v->b, v->sh, name, &r0, &c0, &r1, &c1)) {
+            strcpy(v->msg, "No such database range on this sheet"); return;
+        }
+        v->row = r0; v->col = c0;
+        v->top = r0; v->left = c0;
+        v->anchor_r = r1; v->anchor_c = c1;
+        v->selecting = 1;
+        snprintf(v->msg, sizeof v->msg, "Database range: %s", name);
+        return;
+    }
+    if (!v->selecting || book_bytes(v->b) > HISTORY_BYTES) {
+        strcpy(v->msg, "Select a range; workbook must be undoable"); return;
+    }
+    bounds(v, &r0, &c0, &r1, &c1);
+    cell_name(r0, c0, a); cell_name(r1, c1, z);
+    sprintf(area, "%s:%s", a, z);
+    header = choose_header(v, 1);
+    if (header < 0) return;
+    snap_make(&snap, v);
+    if (book_database_define(v->b, v->sh, name, area, header)) {
+        hist_commit(&v->undo, &snap); hist_clear(&v->redo);
+    } else snap_free(&snap);
+    snprintf(v->msg, sizeof v->msg, "%s", error_msg);
+}
+
 static void native_filter_view(View *v, int clear)
 {
     static const char *const operators[] = {"=", "!=", "<", "<=", ">", ">="};
@@ -6147,6 +6191,10 @@ static int interactive(Book *b)
         case K_CLEAR_FILTER:
             clear_filter(&v);
             strcpy(v.msg, v.native_filter ? "Native filter active; use Clear native filter" : "Filter cleared");
+            break;
+        case K_DATABASE_DEFINE:
+        case K_DATABASE_GOTO:
+            database_view(&v, k == K_DATABASE_DEFINE);
             break;
         case K_NATIVE_FILTER:
         case K_NATIVE_CLEAR:
@@ -6884,7 +6932,7 @@ static int interactive(Book *b)
 
 static void usage(void)
 {
-    puts("Oddsheet 0.9pl16 - native ODS terminal spreadsheet\nUsage: oddsheet [workbook.ods [commands...]]\n  --default-config   --keybindings   --recoveries\n  --sheet NAME   --add-sheet NAME   --set A1 VALUE   --get A1\n  --rename-sheet NAME  --delete-sheet  --move-sheet POSITION\n  --insert-row A1  --delete-row A1  --insert-column A1  --delete-column A1\n  --format A1:B2 SPEC   --list-styles  --list-named-styles\n  --row-height A1 LINES|auto\n  --merge A1:B2  --unmerge A1\n  --rename-style OLD NEW  --reparent-style NAME PARENT  --delete-style NAME\n  --new-style NAME PARENT (use - for default)   --edit-style NAME SPEC\n  --print-ps FILE RANGE OPTIONS (auto or A1:D20; native,fit,landscape,grid,headings)\n  --clear A1:B2  --move-range A1:B2 D4\n  --import-csv PATH comma|semicolon|tab NAME\n  --export-csv PATH comma|semicolon|tab RANGE\n  --export-pdf PATH RANGE OPTIONS\n  --native-filter RANGE FIELD OP text|number VALUE header|noheader\n  --clear-native-filter  --reapply-native-filter\n  --page-setup RANGE PAPER ORIENTATION MARGINS SCALE FLAGS\n  --print-area RANGE   --rich-format A1 START COUNT SPEC (bold/italic/underline/font/size/fg and corresponding off values)\n  --rich-set A1 RUN TEXT  --rich-runs A1\n  --save         --save-as PATH    --list-sheets\nWithout a filename: new untitled workbook. Without commands: interactive editor. Batch changes are saved only with --save or --save-as.");
+    puts("Oddsheet 0.9pl16 - native ODS terminal spreadsheet\nUsage: oddsheet [workbook.ods [commands...]]\n  --default-config   --keybindings   --recoveries\n  --sheet NAME   --add-sheet NAME   --set A1 VALUE   --get A1\n  --rename-sheet NAME  --delete-sheet  --move-sheet POSITION\n  --insert-row A1  --delete-row A1  --insert-column A1  --delete-column A1\n  --format A1:B2 SPEC   --list-styles  --list-named-styles\n  --row-height A1 LINES|auto\n  --merge A1:B2  --unmerge A1\n  --rename-style OLD NEW  --reparent-style NAME PARENT  --delete-style NAME\n  --new-style NAME PARENT (use - for default)   --edit-style NAME SPEC\n  --print-ps FILE RANGE OPTIONS (auto or A1:D20; native,fit,landscape,grid,headings)\n  --clear A1:B2  --move-range A1:B2 D4\n  --import-csv PATH comma|semicolon|tab NAME\n  --export-csv PATH comma|semicolon|tab RANGE\n  --export-pdf PATH RANGE OPTIONS\n  --define-database NAME RANGE header|noheader\n  --native-filter RANGE FIELD OP text|number VALUE header|noheader\n  --clear-native-filter  --reapply-native-filter\n  --page-setup RANGE PAPER ORIENTATION MARGINS SCALE FLAGS\n  --print-area RANGE   --rich-format A1 START COUNT SPEC (bold/italic/underline/font/size/fg and corresponding off values)\n  --rich-set A1 RUN TEXT  --rich-runs A1\n  --save         --save-as PATH    --list-sheets\nWithout a filename: new untitled workbook. Without commands: interactive editor. Batch changes are saved only with --save or --save-as.");
 }
 
 int main(int argc, char **argv)
@@ -7184,6 +7232,12 @@ int main(int argc, char **argv)
                 if (*p || !cell_format_range(&b, sh, r, c, r1, c1, argv[++i])) {
                     rc = 1;
                     break;
+                }
+            } else if (!strcmp(argv[i], "--define-database") && i + 3 < argc) {
+                const char *name = argv[++i], *area = argv[++i], *head = argv[++i];
+                if ((strcmp(head, "header") && strcmp(head, "noheader")) ||
+                    !book_database_define(&b, sh, name, area, !strcmp(head, "header"))) {
+                    rc = 1; break;
                 }
             } else if (!strcmp(argv[i], "--native-filter") && i + 6 < argc) {
                 const char *area = argv[++i], *field = argv[++i], *op = argv[++i], *type = argv[++i], *value = argv[++i],

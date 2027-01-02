@@ -233,7 +233,7 @@ Format > Cell Style selects an existing named style, highlighting the active cel
 
 ### Guided data operations
 
-Select a rectangle before sorting or filtering. Sort range offers actual column letters, ascending or descending order, up to eight distinct keys, and a heading-row choice. Filter selection offers up to eight AND criteria with column and comparison pickers. Native ODF filter uses the same column and comparison pickers plus a text/number choice; it still stores one criterion. CSV import and export offer a delimiter picker (comma, semicolon or tab). Escape cancels before applying changes.
+Select a rectangle before sorting or filtering. Sort range offers actual column letters, ascending or descending order, up to eight distinct keys, and a heading-row choice. Filter selection offers up to eight AND or OR criteria with column and comparison pickers. Native ODF filter uses the same column and comparison pickers plus a text/number choice; it still stores one criterion. CSV import and export offer a delimiter picker (comma, semicolon or tab). Escape cancels before applying changes.
 
 ### Interactive editing and output (0.9pl16)
 
@@ -284,3 +284,5 @@ Edit > Paste as text always uses literal displayed text and discards styles.
 Edit > Paste and infer types explicitly recognises numbers and ISO dates
 from clipboard text, without treating formula-like text as formulas.
 The latter action can be bound using `bind.paste-infer-types` in .oddsheetrc.
+
+View > Define database range stores a named ODF database range with an optional header. View > Select database range selects its rectangle by name on the current sheet. Batch: --define-database NAME RANGE header|noheader. Existing names are protected; native filters still conservatively refuse sheets containing separate database definitions.

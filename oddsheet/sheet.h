@@ -157,6 +157,8 @@ int sheet_page_parse(PageSetup *p, const char *area, const char *paper, const ch
 int book_page_setup(Book *b, int sh, const PageSetup *p);
 int book_print_area(Book *b, int sh, const char *area);
 int sheet_native_range(const char *p, const char *sheet, int *r0, int *c0, int *r1, int *c1);
+int book_database_define(Book *b, int sh, const char *name, const char *area, int header);
+int book_database_get(Book *b, int sh, const char *name, int *r0, int *c0, int *r1, int *c1);
 int book_native_status(Book *b, int sh);
 int book_native_filter(Book *b, int sh, const char *area, int field, const char *op, const char *type, const char *value,
     int header);

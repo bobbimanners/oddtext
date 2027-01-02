@@ -3963,6 +3963,74 @@ static XmlNode *native_owned(Book *b, int sh, int *r0, int *c0, int *r1, int *c1
     return found;
 }
 
+/* Explicit database ranges are native ODF metadata, not formula names.
+ * Never overwrite an existing definition (including foreign metadata). */
+int book_database_define(Book *b, int sh, const char *name, const char *area, int header)
+{
+    int r0, c0, r1, c1, ok;
+    size_t i;
+    XmlNode *spread, *db, *named;
+    Buf range = {0};
+    PagePatch change = {0};
+    if (!*name || !text_valid(name, strlen(name)) ||
+        !strncmp(name, NATIVE_FILTER_PREFIX, strlen(NATIVE_FILTER_PREFIX)) ||
+        !local_range(area, &r0, &c0, &r1, &c1) ||
+        protected_node(&b->tree.n[b->s[sh].node])) {
+        err("Invalid database name or range, or protected sheet");
+        return 0;
+    }
+    for (i = 0; i < b->tree.count; i++) {
+        const char *nm = xml_attr(&b->tree.n[i], T("name"));
+        if (nm && !strcmp(nm, name) && is(&b->tree.n[i], T("database-range"))) {
+            err("Database range already exists");
+            return 0;
+        }
+    }
+    spread = &b->tree.n[b->tree.n[b->s[sh].node].parent];
+    db = page_child(&b->tree, spread, T("database-ranges"));
+    fmt(&range, "<table:database-range xmlns:table=\"%s\" table:name=\"", NS_TABLE);
+    escxml(&range, name);
+    str(&range, "\" table:target-range-address=\"");
+    sheet_endpoint(&range, b->s[sh].name, r0, c0);
+    str(&range, ":");
+    sheet_endpoint(&range, b->s[sh].name, r1, c1);
+    fmt(&range, "\" table:contains-header=\"%s\"/>", header ? "true" : "false");
+    if (db) {
+        if (db->close_start < db->open_end) {
+            change.a = db->start;
+            change.z = db->end;
+            opening(b, db, &change.xml, NULL, 1, NULL);
+            str(&change.xml, range.s);
+            closing(b, db, &change.xml);
+        } else {
+            change.a = change.z = db->close_start;
+            str(&change.xml, range.s);
+        }
+    } else {
+        named = page_child(&b->tree, spread, T("named-expressions"));
+        change.a = change.z = named ? named->end : b->tree.n[b->s[b->n - 1].node].end;
+        fmt(&change.xml, "<table:database-ranges xmlns:table=\"%s\">%s</table:database-ranges>", NS_TABLE, range.s);
+    }
+    ok = patch(b, change.a, change.z, &change.xml);
+    free(range.s);
+    free(change.xml.s);
+    if (ok) err("Database range defined");
+    return ok;
+}
+
+int book_database_get(Book *b, int sh, const char *name, int *r0, int *c0, int *r1, int *c1)
+{
+    size_t i;
+    for (i = 0; i < b->tree.count; i++) {
+        XmlNode *n = &b->tree.n[i];
+        const char *nm = xml_attr(n, T("name"));
+        const char *addr = xml_attr(n, T("target-range-address"));
+        if (is(n, T("database-range")) && nm && addr && !strcmp(nm, name))
+            return sheet_native_range(addr, b->s[sh].name, r0, c0, r1, c1);
+    }
+    return 0;
+}
+
 int book_native_status(Book *b, int sh)
 {
     size_t i;
