@@ -1,4 +1,4 @@
-# Oddtext ODT coverage after Phase 5
+# Oddtext ODT coverage after Phase 6
 
 This is a practical engineering-document coverage assessment, not a
 claim of exhaustive ODF conformance. "Author" means through the native
@@ -16,13 +16,13 @@ be edited simply because it can be opened or printed.
 | Images | Insert/resize/replace/delete standalone PNG/JPEG, packaged members | Yes, standalone images | Floating/inline images, wrapping, rotation, other formats and complex graphic styles |
 | Simple text frames | Insert/edit standalone as-character frames | Plain text and rectangular space | One plain paragraph, no graphical border/fill editing, floating/wrapped/linked frames protected |
 | Sections and columns | Yes, 1–4 equal columns, gap, flow and column breaks | Simple paragraph sections | Approximate balancing; unequal/nested/mixed-object columns, master-page columns protected |
-| Bookmarks and named anchors | Point bookmarks, navigation, guarded deletion | Invisible markers | Range bookmarks/reference marks are not authorable as ranges |
-| Named sequence counters | Declare, insert, chapter reset level, separator | Cached native value | Simple increment formulas only; no rename/merge/delete workflow |
+| Bookmarks and named anchors | Point and single-paragraph range bookmarks, navigation, guarded deletion | Invisible markers | Multi-paragraph ranges and arbitrary imported range structures not authorable |
+| Named sequence counters | Declare, insert, chapter reset level, separator | Cached native value | Simple increments only; guarded rename/merge/delete, index-linked counters protected |
 | Figure/table/equation captions | Native sequence fields and standalone figure/table placement | Yes | Equations themselves not authored; association of imported floating captions may be complex |
-| Cross-references | Sequence number, caption text, chapter and page references | Yes, simple targets | Range text, relative references, arbitrary imported formats; page references resolve during pagination |
+| Cross-references | Sequence number, caption text, chapter and page references | Yes, simple targets | Simple range text supported; relative references and arbitrary imported formats; page references resolve during pagination |
 | ToC, LoF, LoT | Native generated sources and protected refreshable caches | Live entries and page numbers | Foreign templates and source formats not generally editable; terminal caches unpaginated |
-| Headers/footers and page setup | Simple shared master paragraph, geometry, live page and page count | Yes, simple furniture | Multiple masters, alternating pages and complex header/footer layouts approximated |
-| Metadata and document fields | Title, subject, creator, filename, word count, date/time | Cached values | Other statistics, variables, formulas, chapter running fields, fixed/custom field formats |
+| Headers/footers and page setup | Simple shared master paragraph, geometry, live page/page count and level-one running chapter | Yes, simple furniture | Multiple masters, alternating pages and complex header/footer layouts approximated |
+| Metadata and document fields | Title, subject, creator, filename, word count, date/time | Cached values | Other statistics, variables, formulas, fixed/custom field formats |
 | Hyperlinks, notes | Simple links, footnotes/endnotes | Common notes; hyperlink text | Rich note editing, note layout, complex links; some footnotes fall back to endnotes |
 | Equations / MathML, drawings, charts, OLE objects | No | Placeholder/omission | Preserve original package and source when safe, no native object editing |
 | Tracked changes | Read-only protection | Approximation | No accept/reject or review UI |
@@ -67,10 +67,7 @@ MS Word ODT import/export remains untested.
    available). Check no-op save and normal editing, all package members,
    bookmarks/counter identities across copy/paste, chapter movement,
    undo/redo, and Writer recalculation. Fix defects as discovered.
-2. **P1 – structured-authoring polish.** One explicit update-all-fields
-   and indexes action; better counter manager (last value, reset level,
-   rename/merge/delete with referential-integrity checks); range
-   bookmarks and more reference formats; clearer heading/style mapping.
+2. **P1 – structured-authoring polish.** Extend Phase 6 range bookmarks to multiple paragraphs, validate more reference formats, and improve heading/style mapping and target-aware clipboard operations.
 3. **P1 – practical layout.** More flexible image/frame anchors,
    inline/floating objects and wrapping; page style/master selection,
    different first/even/odd page headers, chapter running headers;

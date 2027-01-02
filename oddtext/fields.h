@@ -20,4 +20,6 @@ int fields_value(Doc *doc, const char *tag, Buf *out);
 size_t fields_ref_target(XmlTree *tree,size_t node);
 int fields_caption(Doc *doc, Block *block, const char *category);
 void fields_block_text(Doc *doc, Block *block, Buf *out);
+int fields_counter_change(const Buf *raw,const char *name,const char *dest,Buf *out);
+unsigned fields_integrity(XmlTree *tree);
 #endif

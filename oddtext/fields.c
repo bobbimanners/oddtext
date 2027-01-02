@@ -19,7 +19,8 @@ int fields_kind(XmlTree *tree, size_t node)
     if(strncmp(name,NS_TXT "|",sizeof(NS_TXT "|")-1))
         return 0;
     name+=sizeof(NS_TXT "|")-1;
-    if(!strcmp(name,"bookmark") || !strcmp(name,"reference-mark"))
+    if(!strcmp(name,"bookmark") || !strcmp(name,"reference-mark") || !strcmp(name,"bookmark-start") ||
+        !strcmp(name,"bookmark-end") || !strcmp(name,"reference-mark-start") || !strcmp(name,"reference-mark-end"))
         return ATOM_BOOKMARK;
     if(!strcmp(name,"sequence-ref") || !strcmp(name,"bookmark-ref") || !strcmp(name,"reference-ref"))
         return ATOM_FIELD;
@@ -333,6 +334,37 @@ static int caption_text(XmlTree *tree,size_t found,Buf *values,Buf *out)
     return 1;
 }
 
+/* Range text: accept ordinary text and space/span markup, not nested fields
+ * or structural objects. Match exactly one end following the start. */
+static int range_text(XmlTree *tree,size_t start,Buf *out)
+{
+    size_t i,end=NO_NODE;
+    const char *name=xml_attr(&tree->n[start],T("name"));
+    const char *tag=tree_is(tree,start,T("bookmark-start"))?T("bookmark-end"):T("reference-mark-end");
+    if(!name || (!tree_is(tree,start,T("bookmark-start")) &&
+        !tree_is(tree,start,T("reference-mark-start")))) return 0;
+    for(i=0;i<tree->count;i++) if(tree_is(tree,i,tag)) {
+        const char *n=xml_attr(&tree->n[i],T("name"));
+        if(n && !strcmp(n,name)) {
+            if(end!=NO_NODE || i<=start) return 0;
+            end=i;
+        }
+    }
+    if(end==NO_NODE || tree->n[start].parent!=tree->n[end].parent) return 0;
+    for(i=start+1;i<end;i++) {
+        XmlNode *n=&tree->n[i];
+        if(n->kind==XN_TEXT && !n->truncated) str(out,n->value);
+        else if(tree_is(tree,i,T("s"))) {
+            const char *v=xml_attr(n,T("c"));
+            long count=v?strtol(v,NULL,10):1;
+            if(count<1 || count>4096) return 0;
+            while(count--) str(out," ");
+        } else if(!tree_is(tree,i,T("span"))) return 0;
+        if(out->n>4096) return 0;
+    }
+    return 1;
+}
+
 static int ref_value(XmlTree *tree,size_t i,Buf *values,Buf *out)
 {
     XmlNode *node=&tree->n[i];
@@ -341,11 +373,11 @@ static int ref_value(XmlTree *tree,size_t i,Buf *values,Buf *out)
     int seq=tree_is(tree,i,T("sequence-ref"));
     if(!format) return 0;
     if(seq && strcmp(format,"value") && strcmp(format,"text")) return 0;
-    if(!seq && strcmp(format,"chapter")) return 0;
+    if(!seq && strcmp(format,"chapter") && strcmp(format,"text")) return 0;
     found=fields_ref_target(tree,i);
     /* Preserve unknown formats; supported dangling references remain visible. */
     if(found==NO_NODE) {str(out,"[Missing reference]");return 1;}
-    if(seq && !strcmp(format,"text")) return caption_text(tree,found,values,out);
+    if(!strcmp(format,"text")) return seq?caption_text(tree,found,values,out):range_text(tree,found,out);
     if(values[found].n) add(out,values[found].s,values[found].n);
     else if(seq) return fields_cached(tree,found,out);
     else return 0;
@@ -466,4 +498,95 @@ void fields_block_text(Doc *doc,Block *b,Buf *out)
         if(ch<32) ch=' ';
         utfput(out,ch);
     }
+}
+
+
+/* Preserve sequence reference identities. Merge uses destination scope. */
+int fields_counter_change(const Buf *raw,const char *name,const char *dest,Buf *out)
+{
+    XmlTree tree={0};
+    SequenceCounter c[FIELD_LIMIT];
+    Buf work={0},next={0};
+    size_t n,i,j,k;
+    int ok=0,merge=0;
+    char formula[96];
+    add(&work,raw->s,raw->n);
+    if(!tree_parse(&tree,0,"content.xml",work.s,work.n) || tree.limited ||
+        !fields_counters(&tree,c,&n)) goto done;
+    j=counter_find(c,n,name);
+    if(j==NO_NODE || c[j].protected_counter || (!dest && c[j].count)) goto done;
+    if(dest) {
+        if(!fields_name_valid(dest) || !strcmp(name,dest)) goto done;
+        k=counter_find(c,n,dest);
+        if(k!=NO_NODE) {
+            if(c[k].protected_counter) goto done;
+            merge=1;
+        }
+        snprintf(formula,sizeof formula,"ooow:%s+1",dest);
+    }
+    /* Index sources refer to counter names; merging their categories would
+       silently change the meaning of an index, so refuse that case. */
+    for(i=0;i<tree.count;i++) {
+        const char *cat=xml_attr(&tree.n[i],T("caption-sequence-name"));
+        if(cat && !strcmp(cat,name)) goto done;
+    }
+    for(i=tree.count;i--;) {
+        const char *v=xml_attr(&tree.n[i],T("name"));
+        const char *cat=xml_attr(&tree.n[i],T("caption-sequence-name"));
+        const char *attr=NULL,*value=dest;
+        if(cat && !strcmp(cat,name)) attr=T("caption-sequence-name");
+        else if(v && !strcmp(v,name) && tree_is(&tree,i,T("sequence-decl"))) {
+            if(!dest || merge) {
+                if(!tree_replace(&tree,0,tree.n[i].start,tree.n[i].end,NULL,0,&next)) goto done;
+            } else attr=T("name");
+        } else if(v && !strcmp(v,name) && tree_is(&tree,i,T("sequence"))) {
+            if(!dest || !tree_patch_attribute(&tree,i,T("formula"),formula,&next)) goto done;
+            tree_free(&tree);free(work.s);work=next;memset(&next,0,sizeof next);
+            if(!tree_parse(&tree,0,"content.xml",work.s,work.n) || tree.limited) goto done;
+            attr=T("name");
+        } else continue;
+        if(attr && !tree_patch_attribute(&tree,i,attr,value,&next)) goto done;
+        tree_free(&tree);free(work.s);work=next;memset(&next,0,sizeof next);
+        if(!tree_parse(&tree,0,"content.xml",work.s,work.n) || tree.limited) goto done;
+    }
+    *out=work;memset(&work,0,sizeof work);ok=1;
+done:
+    tree_free(&tree);free(work.s);free(next.s);
+    if(!ok) err("Counter change refused: used, protected or linked to an index");
+    return ok;
+}
+
+unsigned fields_integrity(XmlTree *tree)
+{
+    size_t i,j;
+    unsigned count=0;
+    for(i=0;i<tree->count;i++) {
+        const char *name;
+        if(tree_is(tree,i,T("sequence-ref")) || tree_is(tree,i,T("bookmark-ref")) ||
+            tree_is(tree,i,T("reference-ref"))) {
+            if(fields_ref_target(tree,i)==NO_NODE) count++;
+        } else if(tree_is(tree,i,T("bookmark-start")) || tree_is(tree,i,T("bookmark-end")) ||
+            tree_is(tree,i,T("reference-mark-start")) || tree_is(tree,i,T("reference-mark-end"))) {
+            int start=tree_is(tree,i,T("bookmark-start")) || tree_is(tree,i,T("reference-mark-start"));
+            const char *other=tree_is(tree,i,T("bookmark-start"))?T("bookmark-end"):
+                tree_is(tree,i,T("bookmark-end"))?T("bookmark-start"):
+                start?T("reference-mark-end"):T("reference-mark-start");
+            unsigned matches=0;
+            name=xml_attr(&tree->n[i],T("name"));
+            for(j=0;name && j<tree->count;j++) if(tree_is(tree,j,other)) {
+                const char *v=xml_attr(&tree->n[j],T("name"));
+                if(v && !strcmp(name,v) && (start?j>i:j<i)) matches++;
+            }
+            if(matches!=1) count++;
+        } else if(tree_is(tree,i,T("sequence")) || tree_is(tree,i,T("bookmark")) ||
+            tree_is(tree,i,T("reference-mark"))) {
+            const char *attr=tree_is(tree,i,T("sequence"))?T("ref-name"):T("name");
+            name=xml_attr(&tree->n[i],attr);
+            for(j=0;name && j<i;j++) if(tree_is(tree,j,tree->n[i].name)) {
+                const char *v=xml_attr(&tree->n[j],attr);
+                if(v && !strcmp(name,v)) {count++;break;}
+            }
+        }
+    }
+    return count;
 }

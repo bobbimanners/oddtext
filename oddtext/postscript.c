@@ -30,6 +30,9 @@
 #define PS_TABLE(tag) NS_TABLE "|" tag
 #define PS_PAGE_NUMBER 0x110000u
 #define PS_PAGE_COUNT 0x110001u
+#define PS_CHAPTER_NAME 0x110002u
+#define PS_CHAPTER_NUMBER 0x110003u
+#define PS_CHAPTER_BOTH 0x110004u
 
 typedef struct {
     Block block;
@@ -83,6 +86,8 @@ typedef struct {
     int index_count, total_pages, column_mode;
     int *page_numbers;
     int counting;
+    Block *chapter,*page_chapter;
+    int chapter_on_page;
 } PsPage;
 
 static void furniture_read(Doc *doc, XmlTree *tree, size_t node,
@@ -652,8 +657,7 @@ static void begin_page(PsPage *page)
     page->y = page->height - page->top;
     fprintf(page->out, "%%%%Page: %d %d\n%%%%BeginPageSetup\n<< /PageSize [%.3f %.3f] >> setpagedevice\n%%%%EndPageSetup\n",
         page->pages, page->pages, page->width, page->height);
-    furniture_draw(page, &page->header, 0);
-    furniture_draw(page, &page->footer, 1);
+    page->chapter_on_page=0;page->page_chapter=page->chapter;
 }
 
 /* Finish the current PostScript page. */
@@ -662,6 +666,8 @@ static void end_page(PsPage *page)
     if (page->region)
         return;
     if (page->active) {
+        furniture_draw(page, &page->header, 0);
+        furniture_draw(page, &page->footer, 1);
         draw_footnotes(page);
         fputs("showpage\n", page->out);
     }
@@ -1263,6 +1269,10 @@ static void para_paint_line(Block *block, PsPage *p, const PsParagraph *para, si
         prepare_line(p, para->c, line->a, line->z, line->height);
         p->page_numbers[block - p->doc->b] = p->pages;
     }
+    if(!i && block->heading==1 && block->table==NO_NODE) {
+        p->chapter=block;
+        if(!p->chapter_on_page) {p->page_chapter=block;p->chapter_on_page=1;}
+    }
     if (!i && block->list != NO_NODE && block->list_first) {
         PsChar mark[32];
         char label[32];
@@ -1682,6 +1692,14 @@ static void furniture_text(XmlTree *tree, size_t node, PsFurniture *furniture,
                 glyph.ch = ' ';
             glyph_insert(&furniture->block, furniture->block.n, &glyph, 1);
         }
+    } else if(tree_is(tree,node,PS_TXT("chapter"))) {
+        const char *level=xml_attr(n,PS_TXT("outline-level"));
+        value=xml_attr(n,PS_TXT("display"));
+        if(level && !strcmp(level,"1") && value &&
+            (!strcmp(value,"name") || !strcmp(value,"number") || !strcmp(value,"number-and-name"))) {
+            glyph.ch=!strcmp(value,"name")?PS_CHAPTER_NAME:!strcmp(value,"number")?PS_CHAPTER_NUMBER:PS_CHAPTER_BOTH;
+            glyph_insert(&furniture->block,furniture->block.n,&glyph,1);
+        } else page->warnings|=PS_WARN_FURNITURE;
     } else if (tree_is(tree, node, PS_TXT("page-count"))) {
         glyph.ch=PS_PAGE_COUNT;
         glyph_insert(&furniture->block,furniture->block.n,&glyph,1);
@@ -1759,13 +1777,26 @@ static void furniture_draw(PsPage *page, PsFurniture *furniture, int footer)
     region.font = -1;
     region.y = footer ? page->bottom - 8 : page->height - page->top + furniture->reserve;
     style = char_style(page->doc, &furniture->block, 0, &region);
-    chars = xmalloc((furniture->block.n * 24 + 1) * sizeof *chars);
+    chars = xmalloc((furniture->block.n * (page->page_chapter?page->page_chapter->n+4096:24) + 1) * sizeof *chars);
     for (i = 0; i < furniture->block.n; i++) {
         uint32_t ch = furniture->block.g[i].ch;
         if (ch == PS_PAGE_NUMBER || ch == PS_PAGE_COUNT) {
             snprintf(number,sizeof number,"%d",ch==PS_PAGE_NUMBER?page->pages:page->total_pages);
             for (k = 0; number[k]; k++)
                 chars[j++] = character((unsigned char) number[k], style, &region);
+        } else if(ch>=PS_CHAPTER_NAME && ch<=PS_CHAPTER_BOTH) {
+            Block *b=page->page_chapter;
+            if(b) {
+                Buf value={0};
+                size_t at=0;
+                if(ch!=PS_CHAPTER_NAME && b->outline_label) str(&value,b->outline_label);
+                if(ch!=PS_CHAPTER_NUMBER) {
+                    if(value.n) str(&value," ");
+                    fields_block_text(page->doc,b,&value);
+                }
+                while(at<value.n) chars[j++]=character(utfget(value.s,value.n,&at),style,&region);
+                free(value.s);
+            }
         } else
             chars[j++] = character(ch, style, &region);
     }

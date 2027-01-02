@@ -4027,6 +4027,70 @@ class Oddtext(unittest.TestCase):
         target=int(pages[-2])
         self.assertRegex(pages[2],re.compile(rb'\(See *\) show.*?\('+str(target).encode()+rb'\) show',re.S))
 
+    def test_phase6_range_bookmark_and_reference(self):
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("Selected")
+        ch.sendcontrol("a")
+        ch.send("\x1bnk");ch.expect("Bookmark name")
+        ch.send("Range1\r");ch.expect("Range bookmark inserted")
+        ch.send("\x1b[1;5F");ch.send("\rSee ")
+        ch.send("\x1bnw");ch.expect("Insert caption text reference")
+        ch.send("\r");ch.expect("Cross-reference inserted")
+        save(ch)
+        root=ET.fromstring(xml(self.p))
+        self.assertEqual(root.find(".//text:bookmark-start",NS).get(f"{{{TXT}}}name"),"Range1")
+        self.assertEqual(root.find(".//text:bookmark-end",NS).get(f"{{{TXT}}}name"),"Range1")
+        self.assertEqual(root.find(".//text:bookmark-ref",NS).text,"Selected")
+        self.assertNotIn("Bookmark",subprocess.check_output([EXE,"--text",str(self.p)],text=True))
+        quit_editor(ch)
+
+    def test_phase6_counter_rename_preserves_reference(self):
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("\x1bnv");ch.expect("Insert counter field");ch.send("\r")
+        ch.expect("Counter name");ch.send("OldCounter\r");ch.expect("Counter field inserted")
+        ch.send("\x1b[1;5F");ch.send("\rSee ")
+        ch.send("\x1bnx");ch.expect("Insert cross-reference");ch.send("\r")
+        ch.expect("Cross-reference inserted")
+        ch.send("\x1bmq");ch.expect("Named sequence counters");ch.send("\x1b[B\r")
+        ch.expect("Counter numbering properties")
+        ch.send("\t\t\x1b[C\tNewCounter\r")
+        ch.expect("Apply counter change");ch.send("\x1b[C\r");ch.expect("Counter updated")
+        save(ch)
+        root=ET.fromstring(xml(self.p))
+        seq=root.find(".//text:sequence",NS)
+        ref=root.find(".//text:sequence-ref",NS)
+        self.assertEqual(seq.get(f"{{{TXT}}}name"),"NewCounter")
+        self.assertEqual(seq.get(f"{{{TXT}}}formula"),"ooow:NewCounter+1")
+        self.assertEqual(seq.get(f"{{{TXT}}}ref-name"),ref.get(f"{{{TXT}}}ref-name"))
+        quit_editor(ch)
+
+    def test_phase6_update_owned_indexes_and_integrity(self):
+        prefix=CONTENT.split("<office:text>")[0]+"<office:text>"
+        fixture(self.p,prefix+'<text:h text:outline-level="1">Alpha</text:h></office:text></office:body></office:document-content>')
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("\x1bnc");ch.expect("Contents depth");ch.send("\r")
+        ch.expect("Contents inserted")
+        ch.send("\x1b[1;5F");ch.send(" changed")
+        ch.send("\x1bew");ch.expect("index caches refreshed")
+        save(ch)
+        root=ET.fromstring(xml(self.p))
+        body=root.find(".//text:table-of-content/text:index-body",NS)
+        self.assertIn("changed","".join(body.itertext()))
+        quit_editor(ch)
+
+    def test_phase6_running_chapter(self):
+        prefix=CONTENT.split("<office:text>")[0]+"<office:text>"
+        fixture(self.p,prefix+'<text:h text:outline-level="1">Alpha chapter</text:h><text:p>Body</text:p></office:text></office:body></office:document-content>', {'styles.xml':STYLES.replace('</office:document-styles>','<office:master-styles><style:master-page style:name="Standard"/></office:master-styles></office:document-styles>').encode()})
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("\x1bni");ch.expect("Header text")
+        ch.send("\t\t\t\x1b[C\r");ch.expect("Header updated")
+        save(ch);quit_editor(ch)
+        with zipfile.ZipFile(self.p) as z:
+            root=ET.fromstring(z.read("styles.xml"))
+        self.assertEqual(root.find(".//text:chapter",NS).get(f"{{{TXT}}}display"),"name")
+        ps=subprocess.check_output([EXE,"--postscript",str(self.p)])
+        self.assertGreaterEqual(ps.count(b"(Alpha chapter) show"),2)
+
     def test_phase5_text_frame_insert_edit_render_undo(self):
         ch=open_editor(self.p,dimensions=(35,110))
         ch.send("Before");ch.send("\x1bnq");ch.expect("Insert text frame")

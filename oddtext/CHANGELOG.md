@@ -1,3 +1,10 @@
+## Phase 6 — structured authoring
+
+- Native single-paragraph range bookmarks and text references.
+- Counter rename/merge/delete with identity preservation and guarded index dependencies.
+- Update fields/indexes and reference integrity audit.
+- Native level-one running chapter header/footer fields and print rendering.
+
 # Oddtext 0.9.9pl7
 
 ### Phase 1 — structured document numbering and fields

@@ -367,7 +367,9 @@ static void inline_text(Doc *doc, XmlTree *tree, size_t node_index, Block *block
                 const char *name=xml_attr(n,X(NS_TXT,"name"));
                 free(value.s);
                 memset(&value,0,sizeof value);
-                fmt(&value,"[Bookmark: %s]",name?name:"?");
+                fmt(&value,"[Bookmark%s: %s]",
+                    tree_is(tree,node_index,X(NS_TXT,"bookmark-start"))?" start":
+                    tree_is(tree,node_index,X(NS_TXT,"bookmark-end"))?" end":"",name?name:"?");
             } else if(!value.n)
                 str(&value,"[Field]");
             offset=0;

@@ -265,3 +265,31 @@ See [ODT-COVERAGE.md](ODT-COVERAGE.md) for the post-Phase 5 coverage
 and interoperability assessment. `make test-interop` is optional
 and uses actual LibreOffice Writer conversions and PDF text checks;
 it introduces no application runtime dependency.
+
+
+### Structured authoring (Phase 6)
+
+Select ordinary text within one paragraph before Insert > Bookmark to create
+a native range bookmark. Its start/end markers are visible in the editor but
+not printed. Insert > Caption/range text reference can refer to its text.
+Invoke Bookmark on either marker to remove an unreferenced range. Structural
+edits that increase the reference-integrity error count are refused; named
+targets cannot be copied/cut as ordinary clipboard text.
+
+Format > Named counters shows occurrence count, last cached value and reset
+scope. The properties form offers Rename, Merge into existing (destination
+scope wins), and Delete unused. Sequence reference IDs remain unchanged.
+Protected/imported formulas and counters used by index sources are not
+renamed/merged/deleted.
+
+Edit > Update fields/indexes refreshes supported fields, owned ToC/LoF/LoT
+caches and reports missing/ambiguous/unpaired references. Writer-resaved
+and foreign caches remain guarded by the individual index commands.
+Pagination-dependent values are resolved in print, not the terminal.
+
+Insert > Page header/footer has a Running chapter choice (level 1 title,
+number, or number and title) placed before ordinary text and page-number
+fields. The native element is text:chapter; Oddtext print uses the first
+level-one heading on the page, or the preceding chapter if none occurs.
+More complex imported field positions, levels and page styles remain
+protected or approximated. No new runtime dependencies.

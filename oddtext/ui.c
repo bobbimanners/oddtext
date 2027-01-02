@@ -145,13 +145,13 @@ const Command commands[A_COUNT] = {
     C("insert-field", "Document field...", "", M_INSERT, 'd'),
     C("counters", "Named counters...", "", M_FORMAT, 'q'),
     C("insert-counter", "Counter field...", "", M_INSERT, 'v'),
-    C("update-fields", "Update fields", "", M_EDIT, 'w'),
+    C("update-fields", "Update fields/indexes", "", M_EDIT, 'w'),
     C("numbered-caption", "Numbered caption...", "", M_INSERT, 'n'),
     C("cross-reference", "Cross-reference...", "", M_INSERT, 'x'),
     C("list-figures", "List of figures / refresh", "", M_INSERT, 'y'),
     C("list-tables", "List of tables / refresh", "", M_INSERT, 'z'),
     C("page-reference", "Page reference...", "", M_INSERT, 'j'),
-    C("caption-reference", "Caption text reference...", "", M_INSERT, 'w'),
+    C("caption-reference", "Caption/range text reference...", "", M_INSERT, 'w'),
     C("section-columns", "Section columns...", "", M_FORMAT, 'm'),
     C("text-frame", "Text frame...", "", M_INSERT, 'q')
 };
