@@ -55,6 +55,22 @@ class Oddsheet(unittest.TestCase):
         self.run_sheet('--define-database','Other','C1:D2','noheader','--save')
         self.assertEqual(len(ET.fromstring(self.xml()).findall('.//table:database-range', NS)), 2)
 
+    def test_named_native_filter_lifecycle(self):
+        self.run_sheet('--set','A1','Header','--set','A2','2','--set','A3','5',
+                       '--define-database','Tasks','A1:A3','header',
+                       '--define-database','Other','B1:B3','header','--save')
+        self.run_sheet('--native-filter','A1:A3','1','>','number','3','header','--save')
+        self.assertIn(b'visibility="filter"', self.xml())
+        self.run_sheet('--set','A2','7','--reapply-native-filter','--save')
+        self.assertNotIn(b'visibility="filter"', self.xml())
+        ranges = ET.fromstring(self.xml()).findall('.//table:database-range', NS)
+        self.assertEqual([r.get('{'+TAB+'}name') for r in ranges], ['Tasks','Other'])
+        self.assertIsNotNone(ranges[0].find('table:filter', NS))
+        self.run_sheet('--clear-native-filter','--save')
+        ranges = ET.fromstring(self.xml()).findall('.//table:database-range', NS)
+        self.assertEqual(len(ranges), 2)
+        self.assertIsNone(ranges[0].find('table:filter', NS))
+
     def test_pl9_appearance_and_sister_app_consistency(self):
         import pexpect
         rc=pathlib.Path(self.temp.name)/'appearance.rc'

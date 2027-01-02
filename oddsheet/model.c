@@ -3929,6 +3929,31 @@ done:
 
 #define NATIVE_FILTER_PREFIX "Oddsheet_Filter_"
 #define NATIVE_ROWS 100000
+/* Only manipulate simple range definitions and our supported filter shape. */
+static int native_simple(XmlTree *t, XmlNode *n)
+{
+    size_t i;
+    XmlNode *f, *c;
+    for (i = 0; i < n->na; i++) {
+        const char *k = n->a[i].name;
+        if (strcmp(k, T("name")) && strcmp(k, T("target-range-address")) &&
+            strcmp(k, T("contains-header")) && strcmp(k, T("display-filter-buttons")) &&
+            strncmp(k, "xmlns", 5))
+            return 0;
+    }
+    if (n->first == NO_NODE)
+        return 1;
+    f = page_child(t, n, T("filter"));
+    if (!f || n->first != n->last || f->na || f->first != f->last)
+        return 0;
+    c = page_child(t, f, T("filter-condition"));
+    if (!c || c->first != NO_NODE || c->na != 5)
+        return 0;
+    return xml_attr(c, T("field-number")) && xml_attr(c, T("data-type")) &&
+        xml_attr(c, T("operator")) && xml_attr(c, T("value")) &&
+        xml_attr(c, T("case-sensitive")) && !strcmp(xml_attr(c, T("case-sensitive")), "true");
+}
+
 static XmlNode *native_owned(Book *b, int sh, int *r0, int *c0, int *r1, int *c1, int *foreign)
 {
     size_t i;
@@ -3942,7 +3967,9 @@ static XmlNode *native_owned(Book *b, int sh, int *r0, int *c0, int *r1, int *c1
             name = xml_attr(n, T("name"));
             address = xml_attr(n, T("target-range-address"));
             if (address && sheet_native_range(address, b->s[sh].name, &a, &c, &z, &d)) {
-                if (!found && name && !strncmp(name, NATIVE_FILTER_PREFIX, strlen(NATIVE_FILTER_PREFIX)) &&
+                if (native_simple(&b->tree, n) && n->first == NO_NODE)
+                    continue;
+                if (!found && name && native_simple(&b->tree, n) &&
                     page_child(&b->tree, n, T("filter"))) {
                     found = n;
                     *r0 = a;
@@ -4141,7 +4168,7 @@ int book_native_filter(Book *b, int sh, const char *area, int field, const char 
     const char *result;
     unsigned char *mask = NULL;
     Buf out = {0}, range = {0};
-    XmlNode *db, *spread, *table;
+    XmlNode *db, *spread, *table, *target = NULL;
     PagePatch container = {0};
     int ok = 0;
     if (!local_range(area, &r0, &c0, &r1, &c1) || r1 - r0 >= NATIVE_ROWS || field < 1 || field > c1 - c0 + 1 ||
@@ -4223,49 +4250,78 @@ int book_native_filter(Book *b, int sh, const char *area, int field, const char 
     }
     spread = &b->tree.n[table->parent];
     db = page_child(&b->tree, spread, T("database-ranges"));
-    /* Name uniquely even across other sheets. */
-    for (i = 1; ; i++) {
-        char name[64];
-        size_t j;
-        sprintf(name, NATIVE_FILTER_PREFIX "%lu", (unsigned long) i);
-        for (j = 0; j < b->tree.count; j++) {
-            const char *nm = xml_attr(&b->tree.n[j], T("name"));
-            if (nm && !strcmp(nm, name))
-                break;
+    for (i = 0; i < b->tree.count; i++) {
+        XmlNode *n = &b->tree.n[i];
+        const char *addr, *h;
+        if (!is(n, T("database-range")) || !native_simple(&b->tree, n))
+            continue;
+        addr = xml_attr(n, T("target-range-address"));
+        if (!addr || !sheet_native_range(addr, b->s[sh].name, &a, &c, &z, &d) ||
+            a != r0 || c != c0 || z != r1 || d != c1)
+            continue;
+        h = xml_attr(n, T("contains-header"));
+        if (target || header != (!h || !strcmp(h, "true") || !strcmp(h, "1"))) {
+            err("Ambiguous database range or header mismatch");
+            goto done;
         }
-        if (j == b->tree.count) {
-            fmt(&range, "<table:database-range xmlns:table=\"%s\" table:name=\"%s\" table:target-range-address=\"",
-                NS_TABLE, name);
-            break;
-        }
+        target = n;
     }
-    sheet_endpoint(&range, b->s[sh].name, r0, c0);
-    str(&range, ":");
-    sheet_endpoint(&range, b->s[sh].name, r1, c1);
-    fmt(&range, "\" table:contains-header=\"%s\" table:display-filter-buttons=\"true\"><table:filter><table:filter-condition table:field-number=\"%d\" table:data-type=\"%s\" table:case-sensitive=\"true\" table:operator=\"", header ? "true" : "false", field - 1, type);
+    if (target) {
+        opening(b, target, &range, NULL, 1, NULL);
+    } else {
+        /* Name uniquely even across other sheets. */
+        for (i = 1; ; i++) {
+            char name[64];
+            size_t j;
+            sprintf(name, NATIVE_FILTER_PREFIX "%lu", (unsigned long) i);
+            for (j = 0; j < b->tree.count; j++) {
+                const char *nm = xml_attr(&b->tree.n[j], T("name"));
+                if (nm && !strcmp(nm, name))
+                    break;
+            }
+            if (j == b->tree.count) {
+                fmt(&range, "<table:database-range xmlns:table=\"%s\" table:name=\"%s\" table:target-range-address=\"",
+                    NS_TABLE, name);
+                break;
+            }
+        }
+        sheet_endpoint(&range, b->s[sh].name, r0, c0);
+        str(&range, ":");
+        sheet_endpoint(&range, b->s[sh].name, r1, c1);
+        fmt(&range, "\" table:contains-header=\"%s\" table:display-filter-buttons=\"true\">", header ? "true" : "false");
+    }
+    fmt(&range, "<table:filter xmlns:table=\"%s\"><table:filter-condition table:field-number=\"%d\" table:data-type=\"%s\" table:case-sensitive=\"true\" table:operator=\"", NS_TABLE, field - 1, type);
     escxml(&range, op);
     str(&range, "\" table:value=\"");
     if (number)
         fmt(&range, "%.15g", wanted);
     else
         escxml(&range, value);
-    str(&range, "\"/></table:filter></table:database-range>");
-    if (db) {
-        if (db->close_start < db->open_end) {
-            container.a = db->start;
-            container.z = db->end;
-            opening(b, db, &container.xml, NULL, 1, NULL);
-            str(&container.xml, range.s);
-            closing(b, db, &container.xml);
-        } else {
-            container.a = container.z = db->close_start;
-            str(&container.xml, range.s);
-        }
+    str(&range, "\"/></table:filter>");
+    if (target) {
+        closing(b, target, &range);
+        container.a = target->start;
+        container.z = target->end;
+        str(&container.xml, range.s);
     } else {
-        XmlNode *named = page_child(&b->tree, spread, T("named-expressions"));
-        container.a = container.z = named ? named->end : b->tree.n[b->s[b->n - 1].node].end;
-        fmt(&container.xml, "<table:database-ranges xmlns:table=\"%s\">%s</table:database-ranges>", NS_TABLE,
-            range.s);
+        str(&range, "</table:database-range>");
+        if (db) {
+            if (db->close_start < db->open_end) {
+                container.a = db->start;
+                container.z = db->end;
+                opening(b, db, &container.xml, NULL, 1, NULL);
+                str(&container.xml, range.s);
+                closing(b, db, &container.xml);
+            } else {
+                container.a = container.z = db->close_start;
+                str(&container.xml, range.s);
+            }
+        } else {
+            XmlNode *named = page_child(&b->tree, spread, T("named-expressions"));
+            container.a = container.z = named ? named->end : b->tree.n[b->s[b->n - 1].node].end;
+            fmt(&container.xml, "<table:database-ranges xmlns:table=\"%s\">%s</table:database-ranges>", NS_TABLE,
+                range.s);
+        }
     }
     if (!native_rows(b, sh, r0, r1, mask, 0, &out, &pos) || pos > container.a)
         goto done;
@@ -4299,10 +4355,16 @@ int book_native_clear(Book *b, int sh)
     }
     if (!native_rows(b, sh, r0, r1, NULL, 1, &out, &pos) || pos > n->start)
         goto done;
-    if (n->parent != NO_NODE && b->tree.n[n->parent].first == (size_t)(n - b->tree.n) &&
-        b->tree.n[n->parent].last == (size_t)(n - b->tree.n))
-        n = &b->tree.n[n->parent];
-    slice(b, &out, pos, n->start);
+    if (strncmp(xml_attr(n, T("name")), NATIVE_FILTER_PREFIX, strlen(NATIVE_FILTER_PREFIX))) {
+        slice(b, &out, pos, n->start);
+        opening(b, n, &out, NULL, 1, NULL);
+        closing(b, n, &out);
+    } else {
+        if (n->parent != NO_NODE && b->tree.n[n->parent].first == (size_t)(n - b->tree.n) &&
+            b->tree.n[n->parent].last == (size_t)(n - b->tree.n))
+            n = &b->tree.n[n->parent];
+        slice(b, &out, pos, n->start);
+    }
     slice(b, &out, n->end, b->tree.len[0]);
     if (out.n > MAX_XML || !book_parse(b, out.s, out.n)) {
         err("Invalid native clear XML");
