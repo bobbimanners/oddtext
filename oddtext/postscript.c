@@ -8,6 +8,7 @@
 #include "imageedit.h"
 #include "numbering.h"
 #include "fields.h"
+#include "columns.h"
 #include "tabs.h"
 #include "ui.h"
 #include <strings.h>
@@ -79,7 +80,7 @@ typedef struct {
     size_t page_note_count;
     double note_reserved;
     PsToc *indexes;
-    int index_count, total_pages;
+    int index_count, total_pages, column_mode;
     int *page_numbers;
     int counting;
 } PsPage;
@@ -850,7 +851,7 @@ static int page_break(Doc *doc, Block *block, int id, PsPage *page)
     Resolved r = style_resolve(doc, block, 0, id);
     if (r.value && !strcmp(r.value, "page"))
         return 1;
-    if (r.value && strcmp(r.value, "auto"))
+    if (r.value && strcmp(r.value, "auto") && (strcmp(r.value,"column") || !page->column_mode))
         page->warnings |= PS_WARN_STYLE;
     return 0;
 }
@@ -2560,12 +2561,145 @@ static void toc_draw(Doc *doc, PsPage *page,PsToc *toc)
     page->y -= base.size*.5;
 }
 
+/* Flow a simple section through equal-width columns. The terminal never
+ * changes reading order. The same flow runs during counting and painting.
+ * Complex sections (tables, embedded pictures, notes, nested sections,
+ * explicit page breaks) remain intact and take the ordinary print path. */
+static double column_limit(PsPage *p,const SectionColumns *c,double top,
+    double remaining,int col,double largest)
+{
+    double room=top-body_bottom(p),desired=remaining/(c->count-col);
+    if(c->unbalanced || desired>room) return body_bottom(p);
+    if(desired<largest) desired=largest;
+    return top-desired>body_bottom(p)?top-desired:body_bottom(p);
+}
+
+static int column_section(Doc *doc,PsPage *p,size_t a,size_t z,const SectionColumns *c)
+{
+    double left=p->left,right=p->right,gap,width,top,lowest,limit,remaining=0,largest=1;
+    size_t i,j,k;
+    int col=0,used=0,valid,region=p->region,forced=0;
+    if(c->count<2) return 0;
+    gap=length(c->gap,0,&valid);
+    width=(p->width-left-right-gap*(c->count-1))/c->count;
+    if(!valid || width<48) {p->warnings|=PS_WARN_LAYOUT;return 0;}
+    for(i=a;i<z;i++) {
+        Block *b=&doc->b[i];
+        Resolved before=style_resolve(doc,b,0,P_BREAK),after=style_resolve(doc,b,0,P_BREAK_AFTER);
+        if(b->hidden || b->invisible) continue;
+        if(b->table!=NO_NODE || (b->ro && !b->inline_edit) ||
+            (before.value && strcmp(before.value,"auto") && strcmp(before.value,"column")) ||
+            (after.value && strcmp(after.value,"auto") && strcmp(after.value,"column"))) goto complex;
+        for(j=0;j<b->n;j++) {
+            unsigned atom=path_atom(doc,b->g[j].path);
+            if(atom && doc->paths[atom].atom!=ATOM_LINK &&
+                doc->paths[atom].atom!=ATOM_BOOKMARK && doc->paths[atom].atom!=ATOM_FIELD &&
+                doc->paths[atom].atom!=ATOM_SEQUENCE) goto complex;
+        }
+    }
+    /* Measure at the column width without altering physical page geometry. */
+    p->right=p->width-left-width;p->region=1;p->column_mode=1;
+    for(i=a;i<z;i++) {
+        Block *b=&doc->b[i];
+        PsParagraph para;
+        if(b->hidden || b->invisible) continue;
+        para_plan(doc,b,p,&para);
+        remaining+=para.top+para.bottom;
+        for(j=0;j<para.lines;j++) {
+            remaining+=para.line[j].height;
+            if(para.line[j].height>largest) largest=para.line[j].height;
+        }
+        para_free(&para);
+    }
+    p->right=right;p->region=region;
+    begin_page(p);
+    if(p->used && p->y-body_bottom(p)<largest) {end_page(p);begin_page(p);}
+    top=lowest=p->y;
+    limit=column_limit(p,c,top,remaining,col,largest);
+    for(i=a;i<z;i++) {
+        Block *b=&doc->b[i];
+        PsParagraph para;
+        double indent=col*(width+gap),start_left=left+indent;
+        Resolved before=style_resolve(doc,b,0,P_BREAK),after=style_resolve(doc,b,0,P_BREAK_AFTER);
+        if(b->hidden || b->invisible) continue;
+        if(before.value && !strcmp(before.value,"column")) forced=1;
+        p->left=start_left;p->right=p->width-start_left-width;p->region=1;
+        para_plan(doc,b,p,&para);
+        p->region=region;
+        for(j=0;j<para.lines;j++) {
+            double extra=!j?para.top:0,need=extra+para.line[j].height;
+            if(!j && (para.keep || para.next)) {
+                double whole=extra;
+                for(k=0;k<para.lines;k++) whole+=para.line[k].height;
+                if(whole<=top-limit) need=whole;
+            }
+            if(used && (forced || p->y-need<limit-.001)) {
+                double shift;
+                if(p->y<lowest) lowest=p->y;
+                col++;
+                if(col==c->count) {
+                    p->left=left;p->right=right;
+                    end_page(p);begin_page(p);
+                    col=0;top=lowest=p->y;
+                } else p->y=top;
+                limit=column_limit(p,c,top,remaining,col,largest);
+                shift=left+col*(width+gap)-start_left;
+                start_left+=shift;p->left=start_left;p->right=p->width-start_left-width;
+                para.left+=shift;para.right+=shift;
+                for(k=0;k<para.lines;k++) para.line[k].left+=shift;
+                used=0;
+            }
+            forced=0;
+            if(!j && p->counting && p->page_numbers) p->page_numbers[i]=p->pages;
+            p->y-=extra;
+            p->region=1;
+            para_paint_line(b,p,&para,j);
+            p->region=region;
+            remaining-=extra+para.line[j].height;
+            used=1;
+        }
+        p->y-=para.bottom;remaining-=para.bottom;
+        if(after.value && !strcmp(after.value,"column")) forced=1;
+        para_free(&para);
+    }
+    if(p->y<lowest) lowest=p->y;
+    p->left=left;p->right=right;p->y=lowest;p->region=region;p->column_mode=0;
+    return 1;
+complex:
+    p->warnings|=PS_WARN_LAYOUT;
+    return 0;
+}
+
 static void print_body(Doc *doc, PsPage *page)
 {
-    size_t i;
+    size_t i,last_section=NO_NODE,styles_len;
+    XmlTree styles={0};
+    const char *style_data=style_xml(doc,&styles_len);
+    if(doc->tree && doc->tree->raw[0] && strstr(doc->tree->raw[0],"section"))
+        tree_parse(&styles,1,"styles.xml",style_data,styles_len);
     for (i = 0; i < doc->n; i++) {
         Block *block = &doc->b[i];
         int index;
+        size_t section=doc->tree && block->node!=NO_NODE?
+            tree_ancestor(doc->tree,block->node,PS_TXT("section")):NO_NODE;
+        if(section!=NO_NODE && section!=last_section) {
+            SectionColumns c;
+            size_t z=i+1;
+            int status=columns_read(doc->tree,&styles,section,&c);
+            while(z<doc->n && doc->b[z].node!=NO_NODE &&
+                tree_ancestor(doc->tree,doc->b[z].node,PS_TXT("section"))==section) z++;
+            if(status>0 && c.count>1 && tree_is(doc->tree,doc->tree->n[section].parent,NS_OFF "|text")) {
+                size_t k;
+                for(k=doc->tree->n[section].first;k!=NO_NODE;k=doc->tree->n[k].next)
+                    if(!tree_is(doc->tree,k,PS_TXT("p")) && !tree_is(doc->tree,k,PS_TXT("h")) &&
+                        doc->tree->n[k].kind==XN_ELEMENT) break;
+                if(k!=NO_NODE) {page->warnings|=PS_WARN_LAYOUT;status=-1;}
+            }
+            if(status>0 && c.count>1 && tree_is(doc->tree,doc->tree->n[section].parent,NS_OFF "|text")) {
+                if(column_section(doc,page,i,z,&c)) {i=z-1;last_section=section;continue;}
+            } else if(status<0 || (status>0 && c.count>1)) page->warnings|=PS_WARN_LAYOUT;
+        }
+        last_section=section;
         for(index=0;index<page->index_count;index++)
             if(i==page->indexes[index].first) break;
         if(index<page->index_count) {
@@ -2595,6 +2729,7 @@ static void print_body(Doc *doc, PsPage *page)
         if (ferror(page->out))
             break;
     }
+    tree_free(&styles);
     draw_endnotes(page);
     if (!page->pages)
         begin_page(page);

@@ -5,7 +5,7 @@ CPPFLAGS ?=
 INCLUDES = -I. -I../common
 LDFLAGS ?=
 LDLIBS ?=
-OBJ = fields.o numbering.o main.o util.o document.o package.o editor.o format.o tree.o structure.o table.o ui.o filelist.o recovery.o postscript.o print.o psimage.o export.o diagnostics.o spell.o tabs.o clipboard.o tableclip.o imageedit.o buffer.o xmltree.o xmlparse.o zip.o printcmd.o appearance.o suite.o officeclip.o
+OBJ = columns.o fields.o numbering.o main.o util.o document.o package.o editor.o format.o tree.o structure.o table.o ui.o filelist.o recovery.o postscript.o print.o psimage.o export.o diagnostics.o spell.o tabs.o clipboard.o tableclip.o imageedit.o buffer.o xmltree.o xmlparse.o zip.o printcmd.o appearance.o suite.o officeclip.o
 PREFIX ?= /usr/local
 all: oddtext
 oddtext: $(OBJ)
@@ -15,6 +15,7 @@ oddtext: $(OBJ)
 buffer.o xmltree.o xmlparse.o zip.o printcmd.o appearance.o suite.o officeclip.o: %.o: ../common/%.c ../common/appearance.h ../common/suite.h ../common/bytebuf.h ../common/odf.h ../common/odfzip.h
 	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $(CSTD) -c -o $@ $<
 numbering.o editor.o postscript.o package.o: numbering.h
+columns.o editor.o postscript.o: columns.h
 fields.o editor.o document.o postscript.o export.o package.o: fields.h
 postscript.o: psmetrics.h psimage.h imageedit.h
 psimage.o: psimage.h

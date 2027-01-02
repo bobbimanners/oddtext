@@ -1345,3 +1345,7 @@ On Linux virtual consoles, Shift-arrow may be indistinguishable from an ordinary
 - Phase 3: native figure/table indexes with protected refreshable caches,
   live paginated contents and caption indexes in PS/PDF, caption-text
   references, page references and total-page header/footer fields.
+
+- Phase 4: native equal-width section columns, gap and flow properties,
+  column-break rendering, section context in Reveal Codes, and multi-page
+  column flow in PS/PDF with preserved complex imported styles.

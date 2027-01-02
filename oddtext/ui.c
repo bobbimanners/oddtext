@@ -151,7 +151,8 @@ const Command commands[A_COUNT] = {
     C("list-figures", "List of figures / refresh", "", M_INSERT, 'y'),
     C("list-tables", "List of tables / refresh", "", M_INSERT, 'z'),
     C("page-reference", "Page reference...", "", M_INSERT, 'j'),
-    C("caption-reference", "Caption text reference...", "", M_INSERT, 'w')
+    C("caption-reference", "Caption text reference...", "", M_INSERT, 'w'),
+    C("section-columns", "Section columns...", "", M_FORMAT, 'm')
 };
 typedef struct {
     int key;

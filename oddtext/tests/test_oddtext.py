@@ -1868,6 +1868,83 @@ class Oddtext(unittest.TestCase):
         ch.sendcontrol("z");ch.expect("Undo");save(ch)
         self.assertEqual(xml(self.p),content.encode());quit_editor(ch)
 
+    def test_phase4_section_columns_native_and_undo(self):
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("First\rSecond\rThird\rFourth")
+        ch.sendcontrol("a")
+        ch.send("\x1bmm");ch.expect("Section name");ch.sendcontrol("u");ch.send("TwoCol\r")
+        ch.expect("Section columns");ch.send("\r");ch.expect("Section columns updated")
+        save(ch)
+        root=ET.fromstring(xml(self.p))
+        sec=root.find(".//text:section",NS)
+        self.assertEqual(sec.get(f"{{{TXT}}}name"),"TwoCol")
+        self.assertEqual(len(sec.findall("text:p",NS)),4)
+        name=sec.get(f"{{{TXT}}}style-name")
+        st=next(st for st in root.findall(".//style:style",NS) if st.get(f"{{{STY}}}name")==name)
+        col=st.find("style:section-properties/style:columns",NS)
+        self.assertEqual(col.get(f"{{{FO}}}column-count"),"2")
+        self.assertEqual(col.get(f"{{{FO}}}column-gap"),"0.2in")
+        ps=subprocess.check_output([EXE,"--postscript",str(self.p)])
+        import re
+        coords={label:tuple(map(float,xy)) for label,xy in
+            [(m[2].decode(),m[:2]) for m in re.findall(rb"([0-9.]+) ([0-9.]+) moveto \((First|Second|Third|Fourth)\) show",ps)]}
+        self.assertEqual(len(coords),4)
+        self.assertGreater(coords["Third"][0],coords["First"][0]+100)
+        self.assertAlmostEqual(coords["First"][1],coords["Third"][1],places=2)
+        ch.send("\x1bmm");ch.expect("Section columns")
+        ch.sendcontrol("u");ch.send("1\r");ch.expect("Section columns updated");save(ch)
+        ps=subprocess.check_output([EXE,"--postscript",str(self.p)])
+        self.assertIn(b"72.000",ps)
+        ch.sendcontrol("z");ch.expect("Undo");save(ch)
+        restored=ET.fromstring(xml(self.p))
+        self.assertEqual(restored.find(".//text:section",NS).get(f"{{{TXT}}}style-name"),name)
+        quit_editor(ch)
+
+    def test_phase4_imported_multicolumn_preserves_and_flows(self):
+        prefix=CONTENT.split("<office:text>")[0].replace("<office:automatic-styles/>",
+            '<office:automatic-styles><style:style style:name="Cols" style:family="section"><style:section-properties><style:columns fo:column-count="2" fo:column-gap="0.25in"/></style:section-properties></style:style></office:automatic-styles>')
+        body='<text:p>Before</text:p><text:section text:name="Columns" text:style-name="Cols">'+''.join(f'<text:p>Column item {i}</text:p>' for i in range(110))+'</text:section><text:p>After</text:p>'
+        fixture(self.p,prefix+"<office:text>"+body+"</office:text></office:body></office:document-content>")
+        original=xml(self.p)
+        ps=subprocess.check_output([EXE,"--postscript",str(self.p)])
+        self.assertIn(b"(Before) show",ps)
+        self.assertIn(b"(After) show",ps)
+        self.assertIn(b"(Column item 109) show",ps)
+        import re
+        pages=re.findall(rb"%%Page: (\d+) ",ps)
+        self.assertGreater(len(pages),1)
+        self.assertLess(len(pages),4)
+        xs={float(x) for x in re.findall(rb"([0-9.]+) [0-9.]+ moveto \(Column item \d+\) show",ps)}
+        self.assertEqual(len(xs),2)
+        self.assertEqual(xml(self.p),original)
+
+    def test_phase4_explicit_column_break_and_following_text(self):
+        prefix=CONTENT.split("<office:text>")[0].replace("<office:automatic-styles/>",
+            '<office:automatic-styles><style:style style:name="Cols" style:family="section"><style:section-properties text:dont-balance-text-columns="true"><style:columns fo:column-count="2" fo:column-gap="0.25in"/></style:section-properties></style:style><style:style style:name="Break" style:family="paragraph"><style:paragraph-properties fo:break-before="column"/></style:style></office:automatic-styles>')
+        body='<text:p>Before</text:p><text:section text:name="Columns" text:style-name="Cols"><text:p>Left</text:p><text:p text:style-name="Break">Right</text:p></text:section><text:p>After</text:p>'
+        fixture(self.p,prefix+"<office:text>"+body+"</office:text></office:body></office:document-content>")
+        ps=subprocess.check_output([EXE,"--postscript",str(self.p)])
+        import re
+        coords={m[2].decode():tuple(map(float,m[:2])) for m in re.findall(rb"([0-9.]+) ([0-9.]+) moveto \((Before|Left|Right|After)\) show",ps)}
+        self.assertEqual(len(coords),4)
+        self.assertGreater(coords["Right"][0],coords["Left"][0]+100)
+        self.assertAlmostEqual(coords["Left"][1],coords["Right"][1],places=2)
+        self.assertEqual(coords["Before"][0],coords["After"][0])
+        self.assertLess(coords["After"][1],coords["Right"][1])
+        import shutil
+        if shutil.which("gs"):
+            subprocess.run(["gs","-q","-dBATCH","-dNOPAUSE","-sDEVICE=nullpage","-"],input=ps,capture_output=True,check=True)
+
+    def test_phase4_complex_section_style_protected(self):
+        prefix=CONTENT.split("<office:text>")[0].replace("<office:automatic-styles/>",
+            '<office:automatic-styles><style:style style:name="Unequal" style:family="section"><style:section-properties><style:columns fo:column-count="2"><style:column style:rel-width="1*"/><style:column style:rel-width="2*"/></style:columns></style:section-properties></style:style></office:automatic-styles>')
+        fixture(self.p,prefix+'<office:text><text:section text:name="Complex" text:style-name="Unequal"><text:p>Text</text:p></text:section></office:text></office:body></office:document-content>')
+        original=xml(self.p)
+        ch=open_editor(self.p,dimensions=(35,110))
+        ch.send("\x1bmm");ch.expect("Complex imported section style preserved")
+        save(ch);quit_editor(ch)
+        self.assertEqual(xml(self.p),original)
+
     def test_section_wrap_and_undo(self):
         content=CONTENT.split("<office:text>")[0]+"<office:text>"+(
             '<text:p text:style-name="Body">Alpha</text:p><text:p>Beta</text:p>'

@@ -22,6 +22,7 @@
 #include "imageedit.h"
 #include "numbering.h"
 #include "fields.h"
+#include "columns.h"
 #include <limits.h>
 #include <sys/time.h>
 #include <time.h>
@@ -682,8 +683,8 @@ static void layout_one(Editor *editor, size_t bi)
     size_t p = 0;
     int room = editor->width - prefix_width(editor, block);
     Resolved resolved = style_resolve(editor->d, block, 0, P_BREAK);
-    if (resolved.value && !strcmp(resolved.value, "page"))
-        lineadd(editor, (Line){bi, 0, 0, 0, 0, 5, 0, 0, 0});
+    if (resolved.value && (!strcmp(resolved.value,"page") || !strcmp(resolved.value,"column")))
+        lineadd(editor,(Line){bi,0,0,0,0,5,!strcmp(resolved.value,"column"),0,0});
     if (editor->reveal)
         lineadd(editor, (Line){bi, 0, 0, 0, 0, 2, 0, 0, 0});
     if (layout_object(editor, bi, room))
@@ -1104,7 +1105,7 @@ static void paint_line(Editor *editor, Buf *buffer, Line *line)
         if (line->blank == 5) {
             pad(buffer, editor->margin);
             color(editor, buffer, C_ACCENT);
-            safe_text(editor, buffer, "--- Page break ---", editor->width);
+            safe_text(editor, buffer, line->object_node?"--- Column break ---":"--- Page break ---", editor->width);
             color(editor, buffer, C_NORMAL);
             return;
         }
@@ -1126,6 +1127,16 @@ static void paint_line(Editor *editor, Buf *buffer, Line *line)
                         fmt(&code, "cell %d,%d%s%s | ", blk->table_row, blk->table_col, (blk->table_rspan > 1 ||
                                 blk->table_cspan > 1) ? " merged" : "",
                             (blk->table_rrepeat > 1 || blk->table_crepeat > 1) ? " repeated" : "");
+                    if(line->blank==2 && editor->d->tree && blk->node!=NO_NODE) {
+                        size_t sec=tree_ancestor(editor->d->tree,blk->node,NS_TXT "|section");
+                        if(sec!=NO_NODE) {
+                            SectionColumns cols;
+                            const char *name=xml_attr(&editor->d->tree->n[sec],NS_TXT "|name");
+                            int state=columns_read(editor->d->tree,NULL,sec,&cols);
+                            fmt(&code,"Section %s | ",name?name:"?");
+                            if(state>0) fmt(&code,"%d columns, gap %s | ",cols.count,cols.gap);
+                        }
+                    }
                     if (line->blank==2 && blk->outline_label)
                         fmt(&code,"Outline %d: %s | ",blk->heading,blk->outline_label);
                     if (path) {
@@ -6218,6 +6229,86 @@ done:
     tree_free(&tree);
 }
 
+/* Format a section at the cursor, or wrap selected top-level paragraphs
+ * and add the style in the same undoable source revision. */
+static void section_columns(Editor *editor)
+{
+    XmlTree tree={0};
+    SectionColumns c;
+    FormField f[3];
+    static const char *const balance[]={"Balanced","Sequential"};
+    Pos a,z;
+    size_t first,last,i,section;
+    const char *existing;
+    char *name=NULL,number[16],*end;
+    long count;
+    Buf wrapper={0},raw={0},xml={0};
+    int status,marked=selection(editor,&a,&z);
+    if(!marked) a=z=editor->pos;
+    else if(z.b>a.b && !z.p) z.b--;
+    if(!current_tree(editor,&tree)) return;
+    first=tree_block_node(&tree,a.b);last=tree_block_node(&tree,z.b);
+    if(first==NO_NODE || last==NO_NODE) goto unsafe;
+    section=tree_ancestor(&tree,first,NS_TXT "|section");
+    if(section!=NO_NODE) {
+        if(tree_ancestor(&tree,last,NS_TXT "|section")!=section ||
+            !tree_is(&tree,tree.n[section].parent,NS_OFF "|text")) goto unsafe;
+        existing=xml_attr(&tree.n[section],NS_TXT "|name");
+        if(!existing || !*existing || xml_attr(&tree.n[section],NS_TXT "|protection-key") ||
+            (xml_attr(&tree.n[section],NS_TXT "|protected") &&
+             !strcmp(xml_attr(&tree.n[section],NS_TXT "|protected"),"true"))) goto unsafe;
+        status=columns_read(&tree,NULL,section,&c);
+        if(status<0) {message(editor,"Complex imported section style preserved");goto done;}
+        name=xs(existing);
+    } else {
+        if(!tree_is(&tree,tree.n[first].parent,NS_OFF "|text") ||
+            tree.n[first].parent!=tree.n[last].parent) goto unsafe;
+        for(i=first;;i=tree.n[i].next) {
+            if(i==NO_NODE || (!tree_is(&tree,i,NS_TXT "|p") && !tree_is(&tree,i,NS_TXT "|h")) ||
+                tree.n[i].block==NO_NODE || editor->d->b[tree.n[i].block].ro) goto unsafe;
+            if(i==last) break;
+        }
+        name=prompt(editor,"Section name: ","Columns");
+        if(!name || !*name) goto done;
+        for(i=0;i<tree.count;i++) if(tree_is(&tree,i,NS_TXT "|section") &&
+            xml_attr(&tree.n[i],NS_TXT "|name") && !strcmp(xml_attr(&tree.n[i],NS_TXT "|name"),name)) {
+            message(editor,"Section name already exists");goto done;
+        }
+        c.count=2;c.unbalanced=0;strcpy(c.gap,"0.2in");
+    }
+    snprintf(number,sizeof number,"%d",c.count);
+    form_init(f,"Columns",number,"1 to 4 equal-width columns; 1 restores normal flow.");
+    form_init(f+1,"Column gap",c.gap,"Physical length (in, cm, mm, pt, pc).");
+    form_init(f+2,"Flow",balance[c.unbalanced],"Balanced or sequential (full-height columns).");
+    form_choices(f+2,balance,2,c.unbalanced);
+    if(!form_run(editor," Section columns ",f,3,NULL,NULL,NULL,NULL)) {form_free(f,3);goto done;}
+    count=strtol(f[0].value.s,&end,10);
+    if(!f[0].value.n || *end || count<1 || count>4 || f[1].value.n>=sizeof c.gap ||
+        !columns_gap_valid(f[1].value.s)) {
+        form_free(f,3);message(editor,"Invalid column count or gap");goto done;
+    }
+    c.count=(int)count;strcpy(c.gap,f[1].value.s);c.unbalanced=f[2].choice;
+    form_free(f,3);
+    if(section==NO_NODE) {
+        char prefix[40];
+        unsigned serial=0;
+        do {snprintf(prefix,sizeof prefix,"rwsection%u",++serial);} while(strstr(tree.raw[0],prefix));
+        fmt(&wrapper,"<%s:section xmlns:%s=\"" NS_TXT "\" %s:name=\"",prefix,prefix,prefix);
+        escxml(&wrapper,name);str(&wrapper,"\">");
+        add(&wrapper,tree.raw[0]+tree.n[first].start,tree.n[last].end-tree.n[first].start);
+        fmt(&wrapper,"</%s:section>",prefix);
+        if(!tree_replace(&tree,0,tree.n[first].start,tree.n[last].end,wrapper.s,wrapper.n,&raw)) goto unsafe;
+    } else add(&raw,tree.raw[0],tree.len[0]);
+    if(columns_apply(&raw,name,&c,&xml) && commit_structure(editor,&xml,0,a.b))
+        message(editor,"Section columns updated (%d; Ctrl-Z to undo)",c.count);
+    else message(editor,"%s",error_msg);
+    goto done;
+unsafe:
+    message(editor,"Select editable top-level paragraphs or a simple section");
+done:
+    free(name);free(wrapper.s);free(raw.s);free(xml.s);tree_free(&tree);
+}
+
 /* Render a note's one-line text without losing repeated spaces. */
 static void note_text(Buf *out, const char *text)
 {
@@ -8825,6 +8916,8 @@ static int available(Editor *editor, int a)
     case A_LIST_TABLES:
     case A_TOC:
         return !editor->d->tracked;
+    case A_SECTION_COLUMNS:
+        return !editor->d->tracked;
     case A_SECTION:
         return !editor->d->tracked && !block->ro && block->style_safe;
     case A_PICTURE:
@@ -8940,6 +9033,7 @@ static int menu_loop(Editor *editor, int m)
         A_NONE,
         A_DOCUMENT_NUMBERING,
         A_COUNTER_MANAGER,
+        A_SECTION_COLUMNS,
         A_LIST_NUMBERING,
         A_LIST_INDENT,
         A_LIST_OUTDENT,
@@ -9788,6 +9882,7 @@ static void help(Editor *e)
         "Table > Copy table sends a rectangular native table to Oddsheet. Paste a copied spreadsheet range after a body paragraph to create a table; Paste as text keeps text only.",
         "Insert > Table creates a grid. Alt-G navigates logical cells; M merges, S splits and F formats the table; C in Table formatting sets the current column width. Table menu also adds/removes rows and columns; Delete table removes the entire table after confirmation.",
         "Insert > Picture (Alt-N, M) opens a PNG/JPEG picker, or edits the image at the cursor. Choose C or Insert > Figure caption to add/edit a caption paragraph; blank removes it. Hyperlink adds a link to marked text or edits an existing link. Footnote/Endnote creates a protected inline note.",
+        "Format > Section columns (M) creates or edits a native equal-width section with a gap and balanced/sequential flow. Use paragraph Break before/after = column for manual column breaks. Reveal Codes shows section context.",
         "Insert > Page header/footer edits a shared simple master-page paragraph. Contents inserts or refreshes a heading index; printing lays out live entries with page numbers; Section wraps top-level paragraphs. Page break before toggles a manual break.",
         "",
         "# Views and navigation",
@@ -10899,6 +10994,9 @@ static int execute(Editor *editor, int a)
         break;
     case A_TOC:
         toc_insert(editor);
+        break;
+    case A_SECTION_COLUMNS:
+        section_columns(editor);
         break;
     case A_SECTION:
         section_insert(editor);

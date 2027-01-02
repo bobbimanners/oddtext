@@ -224,3 +224,29 @@ Page X of Y. Native ODF page-number and page-count fields are emitted;
 Oddtext's renderer performs a counting pass only when required.
 Page-dependent fields are not written back from the renderer. Complex
 table-cell and multi-page paragraph anchor positions may be approximate.
+
+### Multi-column sections
+
+Format > Section columns (Alt-M, M) formats an existing simple top-level
+section, or wraps selected adjacent top-level paragraphs in a new named
+section. Choose one to four equal-width columns, a physical column gap,
+and balanced or sequential flow. One column restores ordinary flow.
+Paragraph Properties > Break before/after = column forces a column break.
+Reveal Codes identifies the enclosing section and simple automatic
+column settings. The terminal editor remains in logical reading order.
+
+ODT output uses native section styles and `style:columns`, not tables
+or simulated whitespace. Edits create a dedicated automatic style so
+other sections sharing the old style are unaffected. The original style
+is preserved. Multi-column sections of plain paragraphs/headings and
+simple inline fields flow through columns in PostScript/PDF and resume
+full-width text after the section. Balancing is approximate and uses
+existing paragraph line metrics. Explicit column breaks are respected.
+Page-number references and generated indexes use the same column flow
+during their pagination pass.
+
+Complex imported section styles (unequal column geometry, separators,
+inherited properties), nested sections, notes, figures, tables and
+explicit page breaks inside column sections are preserved in ODT;
+the native renderer falls back to ordinary flow with a layout warning.
+Page-level multi-column master layouts are not edited by this command.
