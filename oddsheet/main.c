@@ -5001,7 +5001,7 @@ static void filter_values(View *v)
 {
     FilterChoice choices[FILTER_CHOICES];
     int slots[512], map[FILTER_CHOICES], n = 0, at = 0, top = 0, r0, c0, r1, c1, r, i, j, k, h, shown = 0, match,
-        oldat = -1, oldtop = -1, oldrows = 0, oldcols = 0, repaint = 1, header = 1;
+        oldat = -1, oldtop = -1, oldrows = 0, oldcols = 0, repaint = 1, header = 1, persist = 0;
     unsigned short *rows = NULL;
     unsigned char *mask = NULL;
     Buf keybuf = {0};
@@ -5137,7 +5137,7 @@ static void filter_values(View *v)
         if (repaint) {
             line(v->rows);
             colour(C_BAR);
-            print_text("Space toggle   A all   N none   Enter apply   Esc cancel", v->cols, 1, 0);
+            print_text("Space toggle   A all   N none   Enter apply   P persist   Esc cancel", v->cols, 1, 0);
         }
         fflush(stdout);
         oldat = at;
@@ -5148,8 +5148,10 @@ static void filter_values(View *v)
         k = key();
         if (k == K_ESC || k == K_EOF)
             goto done;
-        if (k == 13 || k == 10)
+        if (k == 13 || k == 10 || k == 'p' || k == 'P') {
+            persist = k == 'p' || k == 'P';
             break;
+        }
         if (k == K_UP && at)
             at--;
         else if (k == K_DOWN && at < n - 1)
@@ -5173,6 +5175,37 @@ static void filter_values(View *v)
             at = top + my - 2;
             choices[at].checked = !choices[at].checked;
         }
+    }
+    if (persist) {
+        NativeKey keys[NATIVE_KEYS];
+        char area[128], a[32], z[32];
+        int count = 0;
+        Snap snap;
+        for (i = 0; i < n; i++) if (choices[i].checked) {
+            if (count == NATIVE_KEYS || choices[i].key[0] == 'B' ||
+                !strcmp(choices[i].key, "T")) {
+                strcpy(v->msg, "Native checklist: up to 8 nonblank values only"); goto done;
+            }
+            keys[count].field = v->col - c0 + 1;
+            keys[count].op = "=";
+            keys[count].type = choices[i].key[0] == 'N' ? "number" : "text";
+            keys[count].value = choices[i].key + 1;
+            count++;
+        }
+        if (!count || book_bytes(v->b) > HISTORY_BYTES) {
+            strcpy(v->msg, "Select values and use an undoable workbook"); goto done;
+        }
+        cell_name(r0,c0,a); cell_name(r1,c1,z);
+        sprintf(area,"%s:%s",a,z);
+        snap_make(&snap,v);
+        if (book_native_multi(v->b,v->sh,area,keys,count,1,header)) {
+            hist_commit(&v->undo,&snap); hist_clear(&v->redo);
+            clear_filter(v);
+            v->native_filter = book_native_status(v->b,v->sh);
+            v->selecting = v->freeze_r = v->freeze_c = 0;
+        } else snap_free(&snap);
+        snprintf(v->msg,sizeof v->msg,"%s",error_msg);
+        goto done;
     }
     mask = xmalloc(r1 - r0 + 1);
     if (header)
@@ -5620,9 +5653,10 @@ static void native_filter_view(View *v, int clear)
 {
     static const char *const operators[] = {"=", "!=", "<", "<=", ">", ">="};
     static const char *const types[] = {"Text", "Number"};
-    char area[128] = "", value[EDIT_MAX] = "", a[32], z[32];
-    const char *p, *op = "=", *type = "text";
-    int r0, c0, r1, c1, f = 0, ok, k, header = 1;
+    char area[128] = "", value[NATIVE_KEYS][EDIT_MAX], a[32], z[32];
+    const char *p;
+    NativeKey keys[NATIVE_KEYS];
+    int r0, c0, r1, c1, count = 0, any = 0, ok, k, header = 1;
     Snap snap;
     if (book_bytes(v->b) > HISTORY_BYTES) {
         strcpy(v->msg, "Workbook too large for undoable filter");
@@ -5644,21 +5678,34 @@ static void native_filter_view(View *v, int clear)
             if (!cell_address(&p, &r1, &c1)) goto invalid;
         }
         if (*p || r1 < r0 || c1 < c0 || r1-r0 >= 100000) goto invalid;
-        k = choose_column(v, "Native filter key column", c0, c1);
-        if (k < 0) return;
-        f = k + 1;
-        k = choose_operator(v, 0);
-        if (k < 0) return;
-        op = operators[k];
-        k = choose_value(v, "Filter value type", types, 2, 0);
-        if (k < 0) return;
-        type = k ? "number" : "text";
-        if (!prompt(v, "Filter value: ", value, sizeof value)) return;
+        do {
+            k = choose_column(v, "Native filter key column", c0, c1);
+            if (k < 0) return;
+            keys[count].field = k + 1;
+            k = choose_operator(v, 0);
+            if (k < 0) return;
+            keys[count].op = operators[k];
+            k = choose_value(v, "Filter value type", types, 2, 0);
+            if (k < 0) return;
+            keys[count].type = k ? "number" : "text";
+            value[count][0] = 0;
+            if (!prompt(v, "Filter value: ", value[count], sizeof value[count])) return;
+            keys[count].value = value[count];
+            count++;
+            if (count == NATIVE_KEYS) break;
+            k = another_key(v, "Native filter criteria");
+            if (k < 0) return;
+        } while (k);
+        if (count > 1) {
+            static const char *const modes[] = {"All criteria (AND)", "Any criterion (OR)"};
+            any = choose_value(v, "Combine criteria", modes, 2, 0);
+            if (any < 0) return;
+        }
         header = choose_header(v, 1);
         if (header < 0) return;
     }
     snap_make(&snap, v);
-    ok = clear ? book_native_clear(v->b, v->sh) : book_native_filter(v->b, v->sh, area, f, op, type, value, header);
+    ok = clear ? book_native_clear(v->b, v->sh) : book_native_multi(v->b, v->sh, area, keys, count, any, header);
     if (ok) {
         hist_commit(&v->undo, &snap);
         hist_clear(&v->redo);
@@ -6932,7 +6979,7 @@ static int interactive(Book *b)
 
 static void usage(void)
 {
-    puts("Oddsheet 0.9pl16 - native ODS terminal spreadsheet\nUsage: oddsheet [workbook.ods [commands...]]\n  --default-config   --keybindings   --recoveries\n  --sheet NAME   --add-sheet NAME   --set A1 VALUE   --get A1\n  --rename-sheet NAME  --delete-sheet  --move-sheet POSITION\n  --insert-row A1  --delete-row A1  --insert-column A1  --delete-column A1\n  --format A1:B2 SPEC   --list-styles  --list-named-styles\n  --row-height A1 LINES|auto\n  --merge A1:B2  --unmerge A1\n  --rename-style OLD NEW  --reparent-style NAME PARENT  --delete-style NAME\n  --new-style NAME PARENT (use - for default)   --edit-style NAME SPEC\n  --print-ps FILE RANGE OPTIONS (auto or A1:D20; native,fit,landscape,grid,headings)\n  --clear A1:B2  --move-range A1:B2 D4\n  --import-csv PATH comma|semicolon|tab NAME\n  --export-csv PATH comma|semicolon|tab RANGE\n  --export-pdf PATH RANGE OPTIONS\n  --define-database NAME RANGE header|noheader\n  --native-filter RANGE FIELD OP text|number VALUE header|noheader\n  --clear-native-filter  --reapply-native-filter\n  --page-setup RANGE PAPER ORIENTATION MARGINS SCALE FLAGS\n  --print-area RANGE   --rich-format A1 START COUNT SPEC (bold/italic/underline/font/size/fg and corresponding off values)\n  --rich-set A1 RUN TEXT  --rich-runs A1\n  --save         --save-as PATH    --list-sheets\nWithout a filename: new untitled workbook. Without commands: interactive editor. Batch changes are saved only with --save or --save-as.");
+    puts("Oddsheet 0.9pl16 - native ODS terminal spreadsheet\nUsage: oddsheet [workbook.ods [commands...]]\n  --default-config   --keybindings   --recoveries\n  --sheet NAME   --add-sheet NAME   --set A1 VALUE   --get A1\n  --rename-sheet NAME  --delete-sheet  --move-sheet POSITION\n  --insert-row A1  --delete-row A1  --insert-column A1  --delete-column A1\n  --format A1:B2 SPEC   --list-styles  --list-named-styles\n  --row-height A1 LINES|auto\n  --merge A1:B2  --unmerge A1\n  --rename-style OLD NEW  --reparent-style NAME PARENT  --delete-style NAME\n  --new-style NAME PARENT (use - for default)   --edit-style NAME SPEC\n  --print-ps FILE RANGE OPTIONS (auto or A1:D20; native,fit,landscape,grid,headings)\n  --clear A1:B2  --move-range A1:B2 D4\n  --import-csv PATH comma|semicolon|tab NAME\n  --export-csv PATH comma|semicolon|tab RANGE\n  --export-pdf PATH RANGE OPTIONS\n  --define-database NAME RANGE header|noheader\n  --native-filter RANGE FIELD OP text|number VALUE header|noheader\n  --native-multi RANGE and|or header|noheader COUNT FIELD OP TYPE VALUE ...\n  --clear-native-filter  --reapply-native-filter\n  --page-setup RANGE PAPER ORIENTATION MARGINS SCALE FLAGS\n  --print-area RANGE   --rich-format A1 START COUNT SPEC (bold/italic/underline/font/size/fg and corresponding off values)\n  --rich-set A1 RUN TEXT  --rich-runs A1\n  --save         --save-as PATH    --list-sheets\nWithout a filename: new untitled workbook. Without commands: interactive editor. Batch changes are saved only with --save or --save-as.");
 }
 
 int main(int argc, char **argv)
@@ -7237,6 +7284,21 @@ int main(int argc, char **argv)
                 const char *name = argv[++i], *area = argv[++i], *head = argv[++i];
                 if ((strcmp(head, "header") && strcmp(head, "noheader")) ||
                     !book_database_define(&b, sh, name, area, !strcmp(head, "header"))) {
+                    rc = 1; break;
+                }
+            } else if (!strcmp(argv[i], "--native-multi") && i + 4 < argc) {
+                const char *area = argv[++i], *mode = argv[++i], *head = argv[++i];
+                NativeKey keys[NATIVE_KEYS];
+                int count, k;
+                if (!positive(argv[++i], &count) || count > NATIVE_KEYS || count > (argc-i-1)/4 ||
+                    (strcmp(mode,"and") && strcmp(mode,"or")) || (strcmp(head,"header") && strcmp(head,"noheader"))) {
+                    err("Invalid native multi filter arguments"); rc = 1; break;
+                }
+                for (k = 0; k < count; k++) {
+                    if (!positive(argv[++i], &keys[k].field)) break;
+                    keys[k].op = argv[++i]; keys[k].type = argv[++i]; keys[k].value = argv[++i];
+                }
+                if (k != count || !book_native_multi(&b,sh,area,keys,count,!strcmp(mode,"or"),!strcmp(head,"header"))) {
                     rc = 1; break;
                 }
             } else if (!strcmp(argv[i], "--native-filter") && i + 6 < argc) {

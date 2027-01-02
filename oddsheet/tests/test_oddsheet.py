@@ -71,6 +71,33 @@ class Oddsheet(unittest.TestCase):
         self.assertEqual(len(ranges), 2)
         self.assertIsNone(ranges[0].find('table:filter', NS))
 
+    def test_native_compound_lifecycle(self):
+        self.run_sheet('--set','A1','Status','--set','B1','Priority',
+                       '--set','A2','Active','--set','B2','5',
+                       '--set','A3','Active','--set','B3','1',
+                       '--set','A4','Closed','--set','B4','5',
+                       '--define-database','Tasks','A1:B4','header','--save')
+        def hidden():
+            rows = ET.fromstring(self.xml()).findall('.//table:table-row',NS)
+            return [i+1 for i,r in enumerate(rows) if r.get('{'+TAB+'}visibility') == 'filter']
+        for mode, expected in [('and',[3,4]),('or',[])]:
+            self.run_sheet('--native-multi','A1:B4',mode,'header','2',
+                           '1','=','text','Active','2','>','number','2','--save')
+            root = ET.fromstring(self.xml())
+            self.assertEqual(len(root.findall('.//table:filter-'+mode+'/table:filter-condition',NS)),2)
+            self.assertEqual(hidden(),expected)
+            self.run_sheet('--set','B3','5','--reapply-native-filter','--save')
+            self.assertEqual(hidden(),[4] if mode == 'and' else [])
+            self.run_sheet('--clear-native-filter','--set','B3','1','--save')
+            self.assertEqual(hidden(),[])
+            db = ET.fromstring(self.xml()).find('.//table:database-range',NS)
+            self.assertEqual(db.get('{'+TAB+'}name'),'Tasks')
+            self.assertIsNone(db.find('table:filter',NS))
+        before = self.xml()
+        self.run_sheet('--native-multi','A1:B4','and','header','2',
+                       '1','=','text','Active','3','>','number','2','--save',ok=False)
+        self.assertEqual(self.xml(),before)
+
     def test_pl9_appearance_and_sister_app_consistency(self):
         import pexpect
         rc=pathlib.Path(self.temp.name)/'appearance.rc'

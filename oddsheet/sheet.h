@@ -160,6 +160,12 @@ int sheet_native_range(const char *p, const char *sheet, int *r0, int *c0, int *
 int book_database_define(Book *b, int sh, const char *name, const char *area, int header);
 int book_database_get(Book *b, int sh, const char *name, int *r0, int *c0, int *r1, int *c1);
 int book_native_status(Book *b, int sh);
+#define NATIVE_KEYS 8
+typedef struct {
+    int field;
+    const char *op, *type, *value;
+} NativeKey;
+int book_native_multi(Book *b, int sh, const char *area, const NativeKey *keys, int count, int any, int header);
 int book_native_filter(Book *b, int sh, const char *area, int field, const char *op, const char *type, const char *value,
     int header);
 int book_native_reapply(Book *b, int sh);

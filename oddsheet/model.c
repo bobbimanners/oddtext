@@ -1,3 +1,4 @@
+#include <limits.h>
 /* ODS source XML is authoritative; indexes represent repeated rows/cells as runs. */
 #include "calc.h"
 #include <ctype.h>
@@ -3929,11 +3930,49 @@ done:
 
 #define NATIVE_FILTER_PREFIX "Oddsheet_Filter_"
 #define NATIVE_ROWS 100000
+/* Accept flat Boolean groups only; preserve other shapes untouched. */
+static int native_keys(XmlTree *t, XmlNode *f, NativeKey *keys, int *any)
+{
+    XmlNode *c, *group;
+    size_t j;
+    int count = 0;
+    const char *v;
+    char *end;
+    long field;
+    if (!f || f->na || f->first == NO_NODE || f->first != f->last)
+        return 0;
+    group = &t->n[f->first];
+    *any = is(group, T("filter-or"));
+    if (*any || is(group, T("filter-and"))) {
+        if (group->na) return 0;
+        j = group->first;
+    } else j = f->first;
+    for (; j != NO_NODE; j = c->next) {
+        c = &t->n[j];
+        if (count == NATIVE_KEYS || !is(c, T("filter-condition")) || c->first != NO_NODE || c->na != 5)
+            return 0;
+        v = xml_attr(c, T("field-number"));
+        if (!v || !*v) return 0;
+        field = strtol(v, &end, 10);
+        if (*end || field < 0 || field >= INT_MAX) return 0;
+        keys[count].field = (int)field + 1;
+        keys[count].op = xml_attr(c, T("operator"));
+        keys[count].type = xml_attr(c, T("data-type"));
+        keys[count].value = xml_attr(c, T("value"));
+        v = xml_attr(c, T("case-sensitive"));
+        if (!keys[count].op || !keys[count].type || !keys[count].value || !v || strcmp(v, "true")) return 0;
+        count++;
+    }
+    return count;
+}
+
 /* Only manipulate simple range definitions and our supported filter shape. */
 static int native_simple(XmlTree *t, XmlNode *n)
 {
     size_t i;
-    XmlNode *f, *c;
+    XmlNode *f;
+    NativeKey keys[NATIVE_KEYS];
+    int any;
     for (i = 0; i < n->na; i++) {
         const char *k = n->a[i].name;
         if (strcmp(k, T("name")) && strcmp(k, T("target-range-address")) &&
@@ -3944,14 +3983,8 @@ static int native_simple(XmlTree *t, XmlNode *n)
     if (n->first == NO_NODE)
         return 1;
     f = page_child(t, n, T("filter"));
-    if (!f || n->first != n->last || f->na || f->first != f->last)
-        return 0;
-    c = page_child(t, f, T("filter-condition"));
-    if (!c || c->first != NO_NODE || c->na != 5)
-        return 0;
-    return xml_attr(c, T("field-number")) && xml_attr(c, T("data-type")) &&
-        xml_attr(c, T("operator")) && xml_attr(c, T("value")) &&
-        xml_attr(c, T("case-sensitive")) && !strcmp(xml_attr(c, T("case-sensitive")), "true");
+    return f && n->first == n->last && native_keys(t, f, keys, &any);
+
 }
 
 static XmlNode *native_owned(Book *b, int sh, int *r0, int *c0, int *r1, int *c1, int *foreign)
@@ -4158,12 +4191,11 @@ static int native_rows(Book *b, int sh, int r0, int r1, const unsigned char *mas
     return 1;
 }
 
-int book_native_filter(Book *b, int sh, const char *area, int field, const char *op, const char *type, const char *value,
-    int header)
+int book_native_multi(Book *b, int sh, const char *area, const NativeKey *keys, int count, int any, int header)
 {
-    int r0, c0, r1, c1, a, c, z, d, foreign, r, cmp, number, shown = 0;
+    int r0, c0, r1, c1, a, c, z, d, foreign, r, cmp, number, shown = 0, k;
     size_t pos = 0, i;
-    double wanted = 0, x;
+    double wanted[NATIVE_KEYS], x;
     char *end;
     const char *result;
     unsigned char *mask = NULL;
@@ -4171,31 +4203,26 @@ int book_native_filter(Book *b, int sh, const char *area, int field, const char 
     XmlNode *db, *spread, *table, *target = NULL;
     PagePatch container = {0};
     int ok = 0;
-    if (!local_range(area, &r0, &c0, &r1, &c1) || r1 - r0 >= NATIVE_ROWS || field < 1 || field > c1 - c0 + 1 ||
-        (header != 0 && header != 1)) {
-        err("Invalid native filter range or key (100000-row limit)");
-        return 0;
+    if (!local_range(area, &r0, &c0, &r1, &c1) || r1-r0 >= NATIVE_ROWS || count < 1 || count > NATIVE_KEYS ||
+        (header != 0 && header != 1) || (any != 0 && any != 1)) {
+        err("Invalid native filter range or key count"); return 0;
     }
-    if (strcmp(op, "=") && strcmp(op, "!=") && strcmp(op, "<") && strcmp(op, "<=") && strcmp(op, ">") && strcmp(op,
-            ">=")) {
-        err("Invalid native filter operator");
-        return 0;
-    }
-    number = !strcmp(type, "number");
-    if (!number && strcmp(type, "text")) {
-        err("Filter data type must be text or number");
-        return 0;
-    }
-    if (number) {
-        errno = 0;
-        wanted = strtod(value, &end);
-        if (end == value || *end || errno || !(wanted <= DBL_MAX && wanted >= -DBL_MAX)) {
-            err("Invalid numeric filter value");
-            return 0;
+    for (k = 0; k < count; k++) {
+        const NativeKey *key = &keys[k];
+        const char *op = key->op;
+        if (key->field < 1 || key->field > c1-c0+1 ||
+            (strcmp(op,"=") && strcmp(op,"!=") && strcmp(op,"<") && strcmp(op,"<=") && strcmp(op,">") && strcmp(op,">="))) {
+            err("Invalid native filter field or operator"); return 0;
         }
-    } else if (!text_valid(value, strlen(value))) {
-        err("Invalid filter value");
-        return 0;
+        if (!strcmp(key->type,"number")) {
+            errno = 0;
+            wanted[k] = strtod(key->value, &end);
+            if (end == key->value || *end || errno || !(wanted[k] <= DBL_MAX && wanted[k] >= -DBL_MAX)) {
+                err("Invalid numeric filter value"); return 0;
+            }
+        } else if (strcmp(key->type,"text") || !text_valid(key->value,strlen(key->value))) {
+            err("Invalid filter type or value"); return 0;
+        }
     }
     table = &b->tree.n[b->s[sh].node];
     if (protected_node(table) || book_native_status(b, sh) || native_owned(b, sh, &a, &c, &z, &d, &foreign) ||
@@ -4210,26 +4237,26 @@ int book_native_filter(Book *b, int sh, const char *area, int field, const char 
     mask = xmalloc((size_t)(r1 - r0 + 1));
     memset(mask, 0, (size_t)(r1 - r0 + 1));
     for (r = r0 + header; r <= r1; r++) {
-        Cell *cell = book_cell(b, sh, r, c0 + field - 1, NULL);
-        int e = formula_result(b, sh, r, c0 + field - 1, &x, &result, 0), match = 0;
-        if (e != E_OK) {
-            err("Cannot evaluate native filter key at row %d", r + 1);
-            goto done;
+        int match = !any;
+        for (k = 0; k < count; k++) {
+            const NativeKey *key = &keys[k];
+            const char *op = key->op;
+            int col = c0 + key->field - 1, hit = 0;
+            Cell *cell = book_cell(b, sh, r, col, NULL);
+            int e = formula_result(b, sh, r, col, &x, &result, 0), comparable = 1;
+            number = !strcmp(key->type, "number");
+            if (e != E_OK) { err("Cannot evaluate native filter key at row %d", r+1); goto done; }
+            if (number && !result && cell && (cell_attr(b,cell,T("formula")) || cell_attr(b,cell,O("value-type"))))
+                cmp = x > wanted[k] ? 1 : x < wanted[k] ? -1 : 0;
+            else if (!number && result) cmp = strcmp(result,key->value);
+            else if (!number && (!cell || (!cell_attr(b,cell,O("value-type")) && !cell_attr(b,cell,T("formula")))))
+                cmp = strcmp("",key->value);
+            else comparable = 0;
+            if (comparable)
+                hit = !strcmp(op,"=") ? cmp == 0 : !strcmp(op,"!=") ? cmp != 0 : !strcmp(op,"<") ? cmp < 0 :
+                    !strcmp(op,"<=") ? cmp <= 0 : !strcmp(op,">") ? cmp > 0 : cmp >= 0;
+            if (any) match |= hit; else match &= hit;
         }
-        if (number && !result && cell && (cell_attr(b, cell, T("formula")) || cell_attr(b, cell,
-                    O("value-type"))))
-            cmp = x > wanted ? 1 : x < wanted ? -1 : 0;
-        else if (!number && result)
-            cmp = strcmp(result, value);
-        else if (!number && (!cell || (!cell_attr(b, cell, O("value-type")) && !cell_attr(b, cell,
-                        T("formula")))))
-            cmp = strcmp("", value);
-        else {
-            mask[r - r0] = 1;
-            continue;
-        }
-        match = !strcmp(op, "=") ? cmp == 0 : !strcmp(op, "!=") ? cmp != 0 : !strcmp(op, "<") ? cmp < 0 : !strcmp(op,
-            "<=") ? cmp <= 0 : !strcmp(op, ">") ? cmp > 0 : cmp >= 0;
         mask[r - r0] = !match;
         shown += match;
     }
@@ -4290,14 +4317,18 @@ int book_native_filter(Book *b, int sh, const char *area, int field, const char 
         sheet_endpoint(&range, b->s[sh].name, r1, c1);
         fmt(&range, "\" table:contains-header=\"%s\" table:display-filter-buttons=\"true\">", header ? "true" : "false");
     }
-    fmt(&range, "<table:filter xmlns:table=\"%s\"><table:filter-condition table:field-number=\"%d\" table:data-type=\"%s\" table:case-sensitive=\"true\" table:operator=\"", NS_TABLE, field - 1, type);
-    escxml(&range, op);
-    str(&range, "\" table:value=\"");
-    if (number)
-        fmt(&range, "%.15g", wanted);
-    else
-        escxml(&range, value);
-    str(&range, "\"/></table:filter>");
+    fmt(&range, "<table:filter xmlns:table=\"%s\">", NS_TABLE);
+    if (count > 1) fmt(&range, "<table:filter-%s>", any ? "or" : "and");
+    for (k = 0; k < count; k++) {
+        const NativeKey *key = &keys[k];
+        fmt(&range, "<table:filter-condition table:field-number=\"%d\" table:data-type=\"%s\" table:case-sensitive=\"true\" table:operator=\"", key->field-1, key->type);
+        escxml(&range,key->op);
+        str(&range,"\" table:value=\"");
+        escxml(&range,key->value);
+        str(&range,"\"/>");
+    }
+    if (count > 1) fmt(&range,"</table:filter-%s>",any ? "or" : "and");
+    str(&range,"</table:filter>");
     if (target) {
         closing(b, target, &range);
         container.a = target->start;
@@ -4343,6 +4374,13 @@ done:
     return ok;
 }
 
+int book_native_filter(Book *b, int sh, const char *area, int field, const char *op, const char *type, const char *value, int header)
+{
+    NativeKey key;
+    key.field = field; key.op = op; key.type = type; key.value = value;
+    return book_native_multi(b, sh, area, &key, 1, 0, header);
+}
+
 int book_native_clear(Book *b, int sh)
 {
     int r0, c0, r1, c1, foreign, ok = 0;
@@ -4383,44 +4421,20 @@ done:
 int book_native_reapply(Book *b, int sh)
 {
     Book tmp = {0};
-    int r0, c0, r1, c1, foreign, field, ok = 0, header;
-    char area[128], a[32], z[32], *end;
-    long num;
-    XmlNode *n = native_owned(b, sh, &r0, &c0, &r1, &c1, &foreign), *filter, *condition;
-    const char *v, *op, *type, *value;
-    if (!n || foreign) {
-        err("No safely reapplicable Oddsheet native filter");
-        return 0;
+    int r0, c0, r1, c1, foreign, ok = 0, header, count, any;
+    char area[128], a[32], z[32];
+    NativeKey keys[NATIVE_KEYS];
+    XmlNode *n = native_owned(b, sh, &r0, &c0, &r1, &c1, &foreign);
+    const char *v;
+    if (!n || foreign || !(count = native_keys(&b->tree, page_child(&b->tree,n,T("filter")),keys,&any))) {
+        err("No safely reapplicable Oddsheet native filter"); return 0;
     }
-    filter = page_child(&b->tree, n, T("filter"));
-    condition = filter ? page_child(&b->tree, filter, T("filter-condition")) : NULL;
-    if (!condition || filter->first != (size_t)(condition - b->tree.n) || filter->last != filter->first) {
-        err("Cannot reapply complex filter");
-        return 0;
-    }
-    v = xml_attr(condition, T("field-number"));
-    if (!v)
-        return 0;
-    num = strtol(v, &end, 10);
-    if (*end || num < 0 || num >= c1 - c0 + 1) {
-        err("Invalid native filter field");
-        return 0;
-    }
-    field = (int) num + 1;
-    op = xml_attr(condition, T("operator"));
-    type = xml_attr(condition, T("data-type"));
-    value = xml_attr(condition, T("value"));
-    v = xml_attr(n, T("contains-header"));
-    header = !v || !strcmp(v, "true") || !strcmp(v, "1");
-    if (!op || !type || !value) {
-        err("Invalid native filter criterion");
-        return 0;
-    }
+    v = xml_attr(n,T("contains-header"));
+    header = !v || !strcmp(v,"true") || !strcmp(v,"1");
     cell_name(r0, c0, a);
     cell_name(r1, c1, z);
     sprintf(area, "%s:%s", a, z);
-    if (book_parse(&tmp, RAW(b), b->tree.len[0]) && book_native_clear(&tmp, sh) && book_native_filter(&tmp, sh, area, field,
-            op, type, value, header) && book_parse(b, RAW(&tmp), tmp.tree.len[0])) {
+    if (book_parse(&tmp, RAW(b), b->tree.len[0]) && book_native_clear(&tmp, sh) && book_native_multi(&tmp, sh, area, keys, count, any, header) && book_parse(b, RAW(&tmp), tmp.tree.len[0])) {
         b->dirty = 1;
         ok = 1;
     }
