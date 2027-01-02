@@ -412,7 +412,7 @@ class Oddsheet(unittest.TestCase):
     def test_pl5_quick_filter_persistence(self):
         import pexpect
         self.run_sheet('--set','A1','Header','--set','A2','Apple','--set','A3','Pear','--set','A4','Apple','--save')
-        rc=pathlib.Path(self.temp.name)/'rc'; rc.write_text('bind.quick-filter = F7\nbind.clear-filter = F8\n')
+        rc=pathlib.Path(self.temp.name)/'rc'; rc.write_text('bind.quick-filter = F7\nbind.clear-filter = F8\nbind.go-to = Ctrl-G\n')
         env={**os.environ,'HOME':self.temp.name,'TERM':'xterm','ODDSHEET_CONFIG':str(rc)}
         def launch(): return pexpect.spawn(str(EXE),[str(self.file)],encoding='utf-8',timeout=5,dimensions=(24,100),env=env)
         before=self.file.read_bytes()
@@ -475,7 +475,7 @@ class Oddsheet(unittest.TestCase):
         env={**os.environ,'HOME':self.temp.name,'TERM':'xterm','ODDSHEET_CONFIG':str(rc)}
         ch=pexpect.spawn(str(EXE),[str(self.file)],encoding='utf-8',timeout=5,dimensions=(24,100),env=env)
         try:
-            ch.expect('Oddsheet 0.9'); ch.sendcontrol('k'); ch.send('\x1b[B'*3+'\x1b[C'); ch.expect('B4'); ch.send('\x1b[18~'); ch.expect('Filter key column'); ch.send('\r'); ch.expect('Filter comparison'); ch.send('\x1b[B'*4+'\r'); ch.expect('Compare with value:'); ch.send('5\r'); ch.expect('Combine filter criteria'); ch.send('\x1b[B\r'); ch.expect('Filter key column'); ch.send('\x1b[B\r'); ch.expect('Filter comparison'); ch.send('\r'); ch.expect('Compare with value:'); ch.send('Apple\r'); ch.expect('Combine filter criteria'); ch.send('\r'); ch.expect('First row contains headings'); ch.send('\r'); ch.expect('Filter: 1 matching rows'); ch.send('\x1bq'); ch.expect(pexpect.EOF)
+            ch.expect('Oddsheet 0.9'); ch.sendcontrol('k'); ch.send('\x1b[B'*3+'\x1b[C'); ch.expect('B4'); ch.send('\x1b[18~'); ch.expect('Filter key column'); ch.send('\r'); ch.expect('Filter comparison'); ch.send('\x1b[B'*4+'\r'); ch.expect('Compare with value:'); ch.send('5\r'); ch.expect('Filter criteria'); ch.send('\x1b[B\r'); ch.expect('Filter key column'); ch.send('\x1b[B\r'); ch.expect('Filter comparison'); ch.send('\r'); ch.expect('Compare with value:'); ch.send('Apple\r'); ch.expect('Filter criteria'); ch.send('\r'); ch.expect('Combine criteria'); ch.send('\r'); ch.expect('First row contains headings'); ch.send('\r'); ch.expect('Filter: 1 matching rows'); ch.send('\x1bq'); ch.expect(pexpect.EOF)
         finally: ch.close(force=True)
 
     def test_pl3_sort_times_booleans(self):
@@ -867,14 +867,14 @@ class Oddsheet(unittest.TestCase):
     def test_heading_selection_and_filter(self):
         import pexpect
         self.run_sheet('--set','A1','Header','--set','A2','1','--set','A3','8','--set','A4','3','--set','A5','9','--save')
-        rc=pathlib.Path(self.temp.name)/'.oddsheetrc'; rc.write_text('bind.filter = F7\nbind.clear-filter = F8\n')
-        env={**os.environ,'ODDSHEET_CONFIG':str(rc),'TERM':'xterm'}
+        rc=pathlib.Path(self.temp.name)/'.oddsheetrc'; rc.write_text('bind.filter = F7\nbind.clear-filter = F8\nbind.go-to = Ctrl-G\n')
+        env={**os.environ,'HOME':self.temp.name,'ODDSHEET_CONFIG':str(rc),'TERM':'xterm'}
         ch=pexpect.spawn(str(EXE),[str(self.file)],encoding='utf-8',timeout=5,dimensions=(24,100),env=env)
         try:
             ch.expect('Oddsheet 0.9'); ch.send('\x1b[<0;10;4M\x1b[<0;10;4m'); ch.expect_exact('[columns selected]')
             ch.send('\x1b[<0;3;5M\x1b[<0;3;5m'); ch.expect_exact('[rows selected]'); ch.send('\x1b'); __import__('time').sleep(.15); ch.expect_exact('Sheet 1/1')
             ch.sendcontrol('g'); ch.expect('Go to cell:'); ch.send('A1\r'); ch.expect('A1'); ch.sendcontrol('k'); ch.send('\x1b[B'*4); ch.expect('A5')
-            ch.send('\x1b[18~'); ch.expect('Filter key column'); ch.send('\r'); ch.expect('Filter comparison'); ch.send('\x1b[B'*4+'\r'); ch.expect('Compare with value:'); ch.send('5\r'); ch.expect('Combine filter criteria'); ch.send('\r'); ch.expect('First row contains headings'); ch.send('\r'); ch.expect('Filter: 2 matching rows')
+            ch.send('\x1b[18~'); ch.expect('Filter key column'); ch.send('\r'); ch.expect('Filter comparison'); ch.send('\x1b[B'*4+'\r'); ch.expect('Compare with value:'); ch.send('5\r'); ch.expect('Filter criteria'); ch.send('\r'); ch.expect('First row contains headings'); ch.send('\r'); ch.expect('Filter: 2 matching rows')
             ch.send('\x1b[B'); ch.expect_exact('A3'); ch.send('\x1b[B'); ch.expect_exact('A5'); ch.send('\x1b[19~'); ch.expect('Filter cleared'); ch.send('\x1b[A'); ch.expect_exact('A4'); ch.send('\x1bq'); ch.expect(pexpect.EOF)
         finally: ch.close(force=True)
     def test_sort_large_range(self):
