@@ -1340,7 +1340,7 @@ static void replace_open(Book *b, XmlNode *n, Buf *out, const char *skip, const 
     str(out, ">");
 }
 
-static void styled_cell(Book *b, Cell *c, Buf *out, const char *name)
+static void styled_cell(Book *b, Cell *c, Buf *out, const char *name, const char *key)
 {
     Buf a = {0};
     XmlNode *n;
@@ -1350,13 +1350,13 @@ static void styled_cell(Book *b, Cell *c, Buf *out, const char *name)
         sprintf(prefix, "oscellfmt%d", ++serial);
     } while (c && strstr(RAW(b), prefix));
     if (*name) {
-        fmt(&a, " xmlns:%s=\"%s\" %s:style-name=\"", prefix, NS_TABLE, prefix);
+        fmt(&a, " xmlns:%s=\"%s\" %s:%s=\"", prefix, NS_TABLE, prefix, strchr(key, '|') + 1);
         escxml(&a, name);
         str(&a, "\"");
     }
     if (c) {
         n = &b->tree.n[c->node];
-        replace_open(b, n, out, T("style-name"), T("number-columns-repeated"), a.s);
+        replace_open(b, n, out, key, T("number-columns-repeated"), a.s);
         if (n->close_start >= n->open_end)
             slice(b, out, n->open_end, n->close_start);
         closing(b, n, out);
@@ -1369,7 +1369,7 @@ static void styled_cell(Book *b, Cell *c, Buf *out, const char *name)
     free(a.s);
 }
 
-static int style_ref(Book *b, int sh, int row, int col, const char *name)
+static int cell_reference(Book *b, int sh, int row, int col, const char *name, const char *key)
 {
     Row *r;
     Cell *c = book_cell(b, sh, row, col, &r);
@@ -1405,7 +1405,7 @@ static int style_ref(Book *b, int sh, int row, int col, const char *name)
             cn = &b->tree.n[c->node];
             slice(b, &out, p, cn->start);
             clone_run(b, cn, &out, T("number-columns-repeated"), col - c->col);
-            styled_cell(b, c, &out, name);
+            styled_cell(b, c, &out, name, key);
             clone_run(b, cn, &out, T("number-columns-repeated"), c->col + c->count - col - 1);
             p = cn->end;
         } else {
@@ -1414,7 +1414,7 @@ static int style_ref(Book *b, int sh, int row, int col, const char *name)
             if (rn->close_start >= p)
                 slice(b, &out, p, rn->close_start);
             empty_cells(&out, col - last);
-            styled_cell(b, NULL, &out, name);
+            styled_cell(b, NULL, &out, name, key);
             p = rn->close_start;
         }
         if (rn->close_start >= p)
@@ -1427,7 +1427,7 @@ static int style_ref(Book *b, int sh, int row, int col, const char *name)
         empty_rows(&body, row - k);
         str(&body, "<table:table-row xmlns:table=\"" NS_TABLE "\">");
         empty_cells(&body, col);
-        styled_cell(b, NULL, &body, name);
+        styled_cell(b, NULL, &body, name, key);
         str(&body, "</table:table-row>");
         if (sn->close_start < sn->open_end) {
             a = sn->start;
@@ -1444,6 +1444,11 @@ static int style_ref(Book *b, int sh, int row, int col, const char *name)
     free(out.s);
     free(body.s);
     return ok;
+}
+
+static int style_ref(Book *b, int sh, int row, int col, const char *name)
+{
+    return cell_reference(b, sh, row, col, name, T("style-name"));
 }
 
 static int add_style(Book *b, Buf *def)
@@ -4021,6 +4026,73 @@ static XmlNode *native_owned(Book *b, int sh, int *r0, int *c0, int *r1, int *c1
             }
         }
     return found;
+}
+
+/* Explicit literal lists use the standard ODF validation condition grammar.
+ * Limit this initial implementation to modest ranges; each reference edit
+ * reparses the document. Roll back the entire operation on failure. */
+int book_validation_list(Book *b, int sh, const char *area, int count, const char **values)
+{
+    int r0, c0, r1, c1, r, c, i, serial = 0, ok = 0, dirty = b->dirty;
+    size_t len = b->tree.len[0], a, z;
+    char name[64], *backup;
+    const char *p;
+    XmlNode *spread, *defs;
+    Buf condition = {0}, def = {0}, out = {0};
+    if (!local_range(area, &r0, &c0, &r1, &c1) || count < 1 || count > 128 ||
+        (double)(r1-r0+1)*(c1-c0+1) > 1024 || protected_node(&b->tree.n[b->s[sh].node])) {
+        err("Invalid validation range or list (maximum 1024 cells, 128 values)");
+        return 0;
+    }
+    for (r = r0; r <= r1; r++)
+        for (c = c0; c <= c1; c++)
+            if (cell_attr(b, book_cell(b, sh, r, c, NULL), T("content-validation-name"))) {
+                err("Existing validation: refusing to overwrite");
+                return 0;
+            }
+    str(&condition, "of:cell-content-is-in-list(");
+    for (i = 0; i < count; i++) {
+        if (!*values[i] || !text_valid(values[i], strlen(values[i]))) goto done;
+        if (i) str(&condition, ";");
+        str(&condition, "\"");
+        for (p = values[i]; *p; p++) {
+            if (*p == '"') str(&condition, "\"");
+            add(&condition, p, 1);
+        }
+        str(&condition, "\"");
+    }
+    str(&condition, ")");
+    do { sprintf(name, "OddsheetValidation%d", ++serial); } while (strstr(RAW(b), name));
+    fmt(&def, "<table:content-validation xmlns:table=\"%s\" xmlns:of=\"%s\" table:name=\"%s\" table:condition=\"", NS_TABLE, OFNS, name);
+    escxml(&def, condition.s);
+    str(&def, "\" table:base-cell-address=\"");
+    sheet_endpoint(&def, b->s[sh].name, r0, c0);
+    str(&def, "\" table:allow-empty-cell=\"true\" table:display-list=\"unsorted\"><table:error-message table:display=\"true\" table:message-type=\"stop\"/></table:content-validation>");
+    backup = xn(RAW(b), len);
+    spread = &b->tree.n[b->tree.n[b->s[sh].node].parent];
+    defs = page_child(&b->tree, spread, T("content-validations"));
+    if (defs && defs->close_start >= defs->open_end) {
+        a = z = defs->close_start;
+        str(&out, def.s);
+    } else if (defs) {
+        a = defs->start; z = defs->end;
+        opening(b, defs, &out, NULL, 1, NULL);
+        str(&out, def.s); closing(b, defs, &out);
+    } else {
+        a = z = b->tree.n[b->s[0].node].start;
+        fmt(&out, "<table:content-validations xmlns:table=\"%s\">%s</table:content-validations>", NS_TABLE, def.s);
+    }
+    if (patch(b, a, z, &out)) {
+        ok = 1;
+        for (r = r0; r <= r1 && ok; r++)
+            for (c = c0; c <= c1 && ok; c++)
+                ok = cell_reference(b, sh, r, c, name, T("content-validation-name"));
+    }
+    if (!ok) { book_parse(b, backup, len); b->dirty = dirty; }
+    free(backup);
+done:
+    free(condition.s); free(def.s); free(out.s);
+    return ok;
 }
 
 /* Explicit database ranges are native ODF metadata, not formula names.

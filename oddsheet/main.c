@@ -6979,7 +6979,7 @@ static int interactive(Book *b)
 
 static void usage(void)
 {
-    puts("Oddsheet 0.9pl16 - native ODS terminal spreadsheet\nUsage: oddsheet [workbook.ods [commands...]]\n  --default-config   --keybindings   --recoveries\n  --sheet NAME   --add-sheet NAME   --set A1 VALUE   --get A1\n  --rename-sheet NAME  --delete-sheet  --move-sheet POSITION\n  --insert-row A1  --delete-row A1  --insert-column A1  --delete-column A1\n  --format A1:B2 SPEC   --list-styles  --list-named-styles\n  --row-height A1 LINES|auto\n  --merge A1:B2  --unmerge A1\n  --rename-style OLD NEW  --reparent-style NAME PARENT  --delete-style NAME\n  --new-style NAME PARENT (use - for default)   --edit-style NAME SPEC\n  --print-ps FILE RANGE OPTIONS (auto or A1:D20; native,fit,landscape,grid,headings)\n  --clear A1:B2  --move-range A1:B2 D4\n  --import-csv PATH comma|semicolon|tab NAME\n  --export-csv PATH comma|semicolon|tab RANGE\n  --export-pdf PATH RANGE OPTIONS\n  --define-database NAME RANGE header|noheader\n  --native-filter RANGE FIELD OP text|number VALUE header|noheader\n  --native-multi RANGE and|or header|noheader COUNT FIELD OP TYPE VALUE ...\n  --clear-native-filter  --reapply-native-filter\n  --page-setup RANGE PAPER ORIENTATION MARGINS SCALE FLAGS\n  --print-area RANGE   --rich-format A1 START COUNT SPEC (bold/italic/underline/font/size/fg and corresponding off values)\n  --rich-set A1 RUN TEXT  --rich-runs A1\n  --save         --save-as PATH    --list-sheets\nWithout a filename: new untitled workbook. Without commands: interactive editor. Batch changes are saved only with --save or --save-as.");
+    puts("Oddsheet 0.9pl16 - native ODS terminal spreadsheet\nUsage: oddsheet [workbook.ods [commands...]]\n  --default-config   --keybindings   --recoveries\n  --sheet NAME   --add-sheet NAME   --set A1 VALUE   --get A1\n  --rename-sheet NAME  --delete-sheet  --move-sheet POSITION\n  --insert-row A1  --delete-row A1  --insert-column A1  --delete-column A1\n  --format A1:B2 SPEC   --list-styles  --list-named-styles\n  --row-height A1 LINES|auto\n  --merge A1:B2  --unmerge A1\n  --rename-style OLD NEW  --reparent-style NAME PARENT  --delete-style NAME\n  --new-style NAME PARENT (use - for default)   --edit-style NAME SPEC\n  --print-ps FILE RANGE OPTIONS (auto or A1:D20; native,fit,landscape,grid,headings)\n  --clear A1:B2  --move-range A1:B2 D4\n  --import-csv PATH comma|semicolon|tab NAME\n  --export-csv PATH comma|semicolon|tab RANGE\n  --export-pdf PATH RANGE OPTIONS\n  --validation-list RANGE COUNT VALUE ...\n  --define-database NAME RANGE header|noheader\n  --native-filter RANGE FIELD OP text|number VALUE header|noheader\n  --native-multi RANGE and|or header|noheader COUNT FIELD OP TYPE VALUE ...\n  --clear-native-filter  --reapply-native-filter\n  --page-setup RANGE PAPER ORIENTATION MARGINS SCALE FLAGS\n  --print-area RANGE   --rich-format A1 START COUNT SPEC (bold/italic/underline/font/size/fg and corresponding off values)\n  --rich-set A1 RUN TEXT  --rich-runs A1\n  --save         --save-as PATH    --list-sheets\nWithout a filename: new untitled workbook. Without commands: interactive editor. Batch changes are saved only with --save or --save-as.");
 }
 
 int main(int argc, char **argv)
@@ -7280,6 +7280,14 @@ int main(int argc, char **argv)
                     rc = 1;
                     break;
                 }
+            } else if (!strcmp(argv[i], "--validation-list") && i + 2 < argc) {
+                const char *area = argv[++i];
+                int count;
+                if (!positive(argv[++i], &count) || count > argc-i-1 ||
+                    !book_validation_list(&b, sh, area, count, (const char **)(argv+i+1))) {
+                    rc = 1; break;
+                }
+                i += count;
             } else if (!strcmp(argv[i], "--define-database") && i + 3 < argc) {
                 const char *name = argv[++i], *area = argv[++i], *head = argv[++i];
                 if ((strcmp(head, "header") && strcmp(head, "noheader")) ||

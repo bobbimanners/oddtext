@@ -43,6 +43,23 @@ class Oddsheet(unittest.TestCase):
     def xml(self):
         with zipfile.ZipFile(self.file) as z:
             return z.read('content.xml')
+    def test_validation_list_persistence(self):
+        self.run_sheet('--set','A1','Active','--validation-list','A1:B2','3',
+                       'Active','Closed','A "quote"; & more','--save')
+        root = ET.fromstring(self.xml())
+        rule = root.find('.//table:content-validation', NS)
+        name = rule.get('{'+TAB+'}name')
+        self.assertEqual(rule.get('{'+TAB+'}condition'),
+                         'of:cell-content-is-in-list("Active";"Closed";"A ""quote""; & more")')
+        self.assertEqual(len([c for c in root.findall('.//table:table-cell', NS)
+                              if c.get('{'+TAB+'}content-validation-name') == name]), 4)
+        self.run_sheet('--set','A1','Closed','--save')
+        self.assertEqual(self.run_sheet('--get','A1').stdout.strip(), 'Closed')
+        self.assertIn(name.encode(), self.xml())
+        before = self.xml()
+        self.run_sheet('--validation-list','A1:A3','1','Other','--save',ok=False)
+        self.assertEqual(before, self.xml())
+
     def test_named_database_ranges(self):
         self.run_sheet('--set','A1','Header','--set','B3','Value',
                        '--define-database','Tasks','A1:B3','header','--save')
